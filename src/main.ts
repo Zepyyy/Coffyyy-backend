@@ -1,6 +1,7 @@
 import { NestFactory } from "@nestjs/core";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import { AppModule } from "./app.module";
+import { acceptLargeSnapshots } from "./bootstrap";
 
 async function bootstrap() {
 	const app = await NestFactory.create(AppModule);
@@ -49,12 +50,19 @@ async function bootstrap() {
 		origin: ["https://coffyyy.quentinstubecki.fr"],
 		methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 		credentials: true,
-		allowedHeaders: ["Content-Type", "X-CSRF-TOKEN", "If-match"],
+		allowedHeaders: [
+			"Content-Type",
+			"X-CSRF-TOKEN",
+			"If-match",
+			"Content-Encoding",
+		],
 		exposedHeaders: ["X-CSRF-TOKEN"],
 		cacheControl: "no-store",
 		pragma: "no-cache",
 		expires: "0",
 	});
+	// After CORS, so an oversized body still gets a readable 413.
+	acceptLargeSnapshots(app);
 	await app.listen(process.env.PORT ?? 3000);
 }
 void bootstrap();
