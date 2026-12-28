@@ -33,10 +33,10 @@ Only enrollment beats 10×, and only when the database is close. It now runs in 
 - Database placement and pool waits. Set `LOG_TIMINGS=true` to measure.
 - Whether the edge already compresses or overrides `Cache-Control`.
 - Whether stored snapshots exist that return "Stored snapshot needs repair".
-- Actual grants on `User`. No browser-role rule was added; the role behind `DATABASE_URL` must be confirmed first.
 
 **Added after the audit**
 
+- Browser roles are denied access to `User`. Sync confirmed working in production with the rule on.
 - Bounded snapshot backups with a restore script (ADR 0004).
 - Daily purge of expired sessions.
 - Rejections name the collection and row.

@@ -47,7 +47,7 @@ describe("migrations", () => {
 		await expect(database.migrate(pending)).resolves.toBeUndefined();
 	});
 
-	it("denies browser roles access to backups", async () => {
+	it("denies browser roles access to workspaces and backups", async () => {
 		// Supabase grants new tables to these roles by default.
 		await database.db.query(
 			"ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon, authenticated",
@@ -55,9 +55,10 @@ describe("migrations", () => {
 		await database.migrate(migrations);
 		for (const role of ["anon", "authenticated"]) {
 			await database.db.query(`SET ROLE ${role}`);
-			await expect(
-				database.db.query(`SELECT * FROM "SnapshotBackup"`),
-			).rejects.toThrow(/permission denied/);
+			for (const table of ["User", "SnapshotBackup"])
+				await expect(
+					database.db.query(`SELECT * FROM "${table}"`),
+				).rejects.toThrow(/permission denied/);
 			await database.db.query("RESET ROLE");
 		}
 	});
