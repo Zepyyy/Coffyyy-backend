@@ -4,6 +4,7 @@ export const bean = {
 	rating: 0,
 	roastLevel: 3,
 	origin: [],
+	region: [],
 	process: [],
 	variety: [],
 	brand: "",

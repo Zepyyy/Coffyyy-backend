@@ -9,7 +9,7 @@ import { WorkspaceController } from "./workspace/workspace.controller";
 import { WorkspaceService } from "./workspace/workspace.service";
 
 const snapshot = {
-	schemaVersion: 3,
+	schemaVersion: 4,
 	beans: [],
 	machines: [],
 	recipes: [],

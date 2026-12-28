@@ -34,7 +34,27 @@ export const DESIGNATIONS = ["Pure Origin", "Blend", ""] as const;
 export const BREW_METHODS = ["espresso", "pour-over", "moka"] as const;
 export const RECIPE_METHODS = ["espresso", "pour-over"] as const;
 export const HEAT_LEVELS = ["low", "medium", "high"] as const;
-export const SNAPSHOT_SCHEMA_VERSION = 3;
+export const SNAPSHOT_SCHEMA_VERSION = 4;
+
+const dateTime = {
+	type: "string",
+	pattern: "^\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z$",
+} as const;
+
+const bag = {
+	type: "object",
+	additionalProperties: false,
+	properties: {
+		startedAt: { ...dateTime, description: "When this bag was started, UTC" },
+		roastedOn: {
+			type: "string",
+			pattern: "^\\d{4}-\\d{2}-\\d{2}$",
+			description: "Roast date printed on the bag",
+		},
+		emptiedAt: { ...dateTime, description: "When it ran out, UTC" },
+	},
+	required: ["startedAt"],
+} as const;
 
 const bean = {
 	type: "object",
@@ -45,7 +65,8 @@ const bean = {
 		name: string,
 		rating: { type: "number", description: "0-5" },
 		roastLevel: number,
-		origin: stringArray,
+		origin: { ...stringArray, description: "Countries" },
+		region: { ...stringArray, description: "Places within the countries" },
 		process: stringArray,
 		variety: stringArray,
 		brand: string,
@@ -54,7 +75,12 @@ const bean = {
 		dominantNote: { type: "string", enum: DOMINANT_NOTES },
 		botanic: { type: "string", enum: BOTANICS },
 		designation: { type: "string", enum: DESIGNATIONS },
-		finished: { type: "boolean" },
+		finished: { type: "boolean", description: "The latest bag is empty" },
+		bags: {
+			type: "array",
+			items: bag,
+			description: "Every bag bought of this bean, oldest first",
+		},
 	},
 	required: [
 		"localId",
@@ -62,6 +88,7 @@ const bean = {
 		"rating",
 		"roastLevel",
 		"origin",
+		"region",
 		"process",
 		"variety",
 		"brand",
