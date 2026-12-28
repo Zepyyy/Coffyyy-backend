@@ -78,7 +78,7 @@ describe("sync against PostgreSQL", () => {
 			.type("json")
 			.send(
 				JSON.stringify({
-					schemaVersion: 3,
+					schemaVersion: 4,
 					beans,
 					machines: [],
 					brews: [],
@@ -256,7 +256,7 @@ describe("sync against PostgreSQL", () => {
 		]);
 		const response = await read(owner).expect(200);
 		expect((response.body as Saved).snapshot).toMatchObject({
-			schemaVersion: 3,
+			schemaVersion: 4,
 			beans: [{ localId: "bean-1", name: "" }],
 		});
 	});

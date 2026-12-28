@@ -13,7 +13,7 @@ const omit = <T extends object, K extends keyof T>(row: T, key: K) =>
 	) as Omit<T, K>;
 
 const validSnapshot = {
-	schemaVersion: 3 as const,
+	schemaVersion: 4 as const,
 	beans: [bean],
 	machines: [
 		{
@@ -132,11 +132,11 @@ describe("upgradeSnapshot", () => {
 		expect(methodFromMachineType(type)).toBe(method);
 	});
 
-	it("upgrades v1 to v3 without mutating input", () => {
+	it("upgrades v1 to v4 without mutating input", () => {
 		const input = structuredClone(v1Snapshot);
 		const upgraded = upgradeSnapshot(input) as typeof validSnapshot;
 		expect(input).toEqual(v1Snapshot);
-		expect(upgraded.schemaVersion).toBe(3);
+		expect(upgraded.schemaVersion).toBe(4);
 		expect(upgraded.recipes).toEqual([]);
 		expect(upgraded.machines.map((machine) => machine.method)).toEqual([
 			"espresso",
@@ -154,10 +154,31 @@ describe("upgradeSnapshot", () => {
 		});
 	});
 
-	it("upgrades v2 to v3 by bumping the version only", () => {
-		const v2 = { ...validSnapshot, schemaVersion: 2 };
-		expect(upgradeSnapshot(v2)).toEqual(validSnapshot);
-		expect(v2.schemaVersion).toBe(2);
+	it.each([2, 3])("upgrades v%i, splitting countries from regions", (v) => {
+		const old = {
+			...validSnapshot,
+			schemaVersion: v,
+			beans: [
+				{
+					...omit(bean, "region"),
+					origin: ["Antigua", "guatemala", "Costa rica", "Yirgacheff"],
+				},
+			],
+		};
+		const before = structuredClone(old);
+		const upgraded = upgradeSnapshot(old);
+		expect(old).toEqual(before);
+		expect(upgraded).toEqual({
+			...validSnapshot,
+			beans: [
+				{
+					...bean,
+					origin: ["Guatemala", "Costa Rica"],
+					region: ["Antigua", "Yirgacheff"],
+				},
+			],
+		});
+		expect(new SnapshotDocument().validate(upgraded)).toEqual(upgraded);
 	});
 
 	it("leaves current and non-snapshot values untouched", () => {
@@ -171,7 +192,7 @@ describe("SnapshotDocument", () => {
 
 	it("returns an empty snapshot for missing stored data", () => {
 		expect(document.fromStored(null)).toEqual({
-			schemaVersion: 3,
+			schemaVersion: 4,
 			beans: [],
 			machines: [],
 			brews: [],
@@ -179,15 +200,15 @@ describe("SnapshotDocument", () => {
 		});
 	});
 
-	it("reads stored v2 snapshots as v3", () => {
+	it("reads stored v2 snapshots as v4", () => {
 		expect(document.fromStored({ ...validSnapshot, schemaVersion: 2 })).toEqual(
 			validSnapshot,
 		);
 	});
 
-	it("reads stored v1 snapshots as v3", () => {
+	it("reads stored v1 snapshots as v4", () => {
 		const stored = document.fromStored(v1Snapshot);
-		expect(stored.schemaVersion).toBe(3);
+		expect(stored.schemaVersion).toBe(4);
 		expect(stored.recipes).toEqual([]);
 		expect(stored.brews[0]).toMatchObject({
 			method: "pour-over",
@@ -237,14 +258,44 @@ describe("SnapshotDocument", () => {
 		expect(() => save({ name: "☕ \u{1f600} é" })).not.toThrow();
 	});
 
-	it("accepts a valid v3 snapshot", () => {
+	it("accepts a valid v4 snapshot", () => {
 		expect(document.validate(validSnapshot)).toEqual(validSnapshot);
 	});
 
-	it("rejects v2 snapshots as outdated", () => {
+	it.each([1, 2, 3])("rejects v%i snapshots as outdated", (schemaVersion) => {
 		expect(() =>
-			document.validate({ ...validSnapshot, schemaVersion: 2 }),
-		).toThrow(new SnapshotOutdatedError(2));
+			document.validate({ ...validSnapshot, schemaVersion }),
+		).toThrow(new SnapshotOutdatedError(schemaVersion));
+	});
+
+	describe("bags", () => {
+		const save = (bag: object) =>
+			document.validate({
+				...validSnapshot,
+				beans: [{ ...bean, bags: [bag] }],
+			}).beans[0].bags;
+		const startedAt = "2026-12-28T08:00:00.000Z";
+
+		it("keeps every date of a bag", () => {
+			const bag = {
+				startedAt,
+				roastedOn: "2026-12-14",
+				emptiedAt: "2027-01-10T08:00:00.000Z",
+			};
+			expect(save(bag)).toEqual([bag]);
+			expect(save({ startedAt })).toEqual([{ startedAt }]);
+		});
+
+		it.each([
+			["no start", {}],
+			["a start without a time", { startedAt: "2026-12-28" }],
+			["an impossible roast date", { startedAt, roastedOn: "2026-13-45" }],
+			["a roast date in words", { startedAt, roastedOn: "last week" }],
+		])("rejects %s", (_label, bag) => {
+			expect(() => save(bag)).toThrow(
+				new SnapshotValidationError("Invalid bags in beans[0]"),
+			);
+		});
 	});
 
 	it("keeps a brew's starterPours flag", () => {
@@ -444,9 +495,9 @@ describe("SnapshotDocument", () => {
 			}),
 		).toThrow(new SnapshotValidationError("Invalid designation in beans[0]"));
 		expect(() =>
-			document.validate({ ...validSnapshot, schemaVersion: 4 }),
+			document.validate({ ...validSnapshot, schemaVersion: 5 }),
 		).toThrow(
-			new SnapshotValidationError("Unsupported snapshot schema (expected 3)"),
+			new SnapshotValidationError("Unsupported snapshot schema (expected 4)"),
 		);
 	});
 

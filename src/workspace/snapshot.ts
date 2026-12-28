@@ -1,4 +1,5 @@
 import Ajv, { type ErrorObject } from "ajv";
+import { splitOrigin } from "./coffee-countries";
 import {
 	type BREW_METHODS,
 	SNAPSHOT_SCHEMA_VERSION,
@@ -84,12 +85,33 @@ const mapRows = (value: unknown, upgrade: (row: Row) => Row): unknown[] =>
 		? value.map((row: unknown) => (isRow(row) ? upgrade(row) : row))
 		: [];
 
-// Pure upgrade to the current schema. v2 -> v3 only adds optional recipe
-// `pours`, so it just bumps the version. Anything else is returned untouched.
+// Pure upgrade to the current schema; anything else is returned untouched.
+// v1 -> v2 is the only other step that rewrites rows: v2 -> v3 only added
+// optional recipe `pours`.
 export function upgradeSnapshot(value: unknown): unknown {
-	if (isRow(value) && value.schemaVersion === 2)
-		return { ...value, schemaVersion: SNAPSHOT_SCHEMA_VERSION };
-	if (!isRow(value) || value.schemaVersion !== 1) return value;
+	if (!isRow(value)) return value;
+	if (value.schemaVersion === 1) return withRegions(upgradeV1(value));
+	if (value.schemaVersion === 2 || value.schemaVersion === 3)
+		return withRegions(value);
+	return value;
+}
+
+// v3 -> v4: `origin` held countries and regions together. `bags` is optional.
+function withRegions(value: Row): Row {
+	return {
+		...value,
+		schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+		beans: Array.isArray(value.beans)
+			? mapRows(value.beans, (bean) =>
+					Array.isArray(bean.origin)
+						? { ...bean, ...splitOrigin(bean.origin as unknown[]) }
+						: bean,
+				)
+			: value.beans,
+	};
+}
+
+function upgradeV1(value: Row): Row {
 	// Early v1 only required IDs. Fill unset fields without replacing supplied
 	// values. A brew without a usable date cannot be reconstructed safely.
 	const beans = mapRows(value.beans, (bean) => ({
@@ -128,22 +150,15 @@ export function upgradeSnapshot(value: unknown): unknown {
 		method: methods.get(brew.machineLocalId) ?? "espresso",
 		brewWeight: espressoWeight,
 	}));
-	return {
-		...value,
-		schemaVersion: SNAPSHOT_SCHEMA_VERSION,
-		beans,
-		machines,
-		brews,
-		recipes: [],
-	};
+	return { ...value, beans, machines, brews, recipes: [] };
 }
 
 const validateSchema = new Ajv({
 	removeAdditional: true,
 }).compile<Snapshot>(snapshotJsonSchema);
 
-// v2 clients don't know recipe pours and would drop them on push.
-const OUTDATED_SCHEMA_VERSIONS: unknown[] = [1, 2];
+// Older clients don't know pours, regions or bags and would drop them on push.
+const OUTDATED_SCHEMA_VERSIONS: unknown[] = [1, 2, 3];
 
 const COLLECTIONS = ["beans", "machines", "brews", "recipes"] as const;
 
@@ -176,6 +191,13 @@ function validPourSchedule(pours: Pour[], method: unknown) {
 	);
 }
 
+type Bag = { startedAt: string; roastedOn?: string; emptiedAt?: string };
+
+const validBags = (bags: Bag[]) =>
+	bags.every((bag) =>
+		Object.values(bag).every((date) => !Number.isNaN(Date.parse(date))),
+	);
+
 const emptySnapshot = (): Snapshot => ({
 	schemaVersion: SNAPSHOT_SCHEMA_VERSION,
 	beans: [],
@@ -201,6 +223,9 @@ export class SnapshotDocument {
 					`Invalid createdAt in recipes[${index}]`,
 				);
 		}
+		for (const [index, bean] of snapshot.beans.entries())
+			if (!validBags((bean.bags ?? []) as Bag[]))
+				throw new SnapshotValidationError(`Invalid bags in beans[${index}]`);
 		for (const key of COLLECTIONS)
 			for (const [index, row] of snapshot[key].entries())
 				assertStorable(row, `${key}[${index}]`);

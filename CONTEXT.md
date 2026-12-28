@@ -12,9 +12,14 @@ brews, recipes, stable local IDs, and their relationships. Snapshot PUT replaces
 cloud state atomically with an `If-Match` version guard. Fields outside the
 schema are stripped.
 
-**Schema version** is currently `3`. Reads upgrade supported v1 and v2 snapshots
-in memory. PUT accepts only v3 and persists the upgraded form on the next save.
+**Schema version** is currently `4`. Reads upgrade supported v1 to v3 snapshots
+in memory. PUT accepts only v4 and persists the upgraded form on the next save.
 Keep local data when the server reports that stored data needs repair.
+
+**Origin and region**: `origin` holds countries, `region` the places inside them.
+
+**Bag**: one purchase of a bean, with its start, roast date and end. Buying the
+same bean again adds a bag to it. `finished` says the latest bag is empty.
 
 **Brew method**: `espresso | pour-over | moka`. Each machine has one; each brew
 stores its own copy. Recipes exist for espresso and pour-over only, and a brew

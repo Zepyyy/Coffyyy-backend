@@ -22,3 +22,8 @@ Schema 3 (V60 pours): recipes get optional `pours` (cumulative timed schedule,
 pour-over only) and brews an optional `starterPours` flag. The v2 -> v3 upgrade
 only bumps the version. v2 PUTs are rejected as outdated because a v2 client
 would drop `pours`.
+
+Schema 4 (regions and bags): beans get `region`, split out of `origin`, which now
+holds countries only, and an optional `bags` list (start, roast date, end) so one
+bean can be bought again. The country list is mirrored in the frontend: both must
+split alike. v3 PUTs are rejected because a v3 client would drop both fields.

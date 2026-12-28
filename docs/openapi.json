@@ -746,7 +746,7 @@
         "properties": {
           "schemaVersion": {
             "type": "number",
-            "enum": [3]
+            "enum": [4]
           },
           "beans": {
             "type": "array",
@@ -813,7 +813,15 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Countries"
+          },
+          "region": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Places within the countries"
           },
           "process": {
             "type": "array",
@@ -863,7 +871,34 @@
             "enum": ["Pure Origin", "Blend", ""]
           },
           "finished": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "The latest bag is empty"
+          },
+          "bags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "startedAt": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z$",
+                  "description": "When this bag was started, UTC"
+                },
+                "roastedOn": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                  "description": "Roast date printed on the bag"
+                },
+                "emptiedAt": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z$",
+                  "description": "When it ran out, UTC"
+                }
+              },
+              "required": ["startedAt"]
+            },
+            "description": "Every bag bought of this bean, oldest first"
           }
         },
         "required": [
@@ -872,6 +907,7 @@
           "rating",
           "roastLevel",
           "origin",
+          "region",
           "process",
           "variety",
           "brand",
