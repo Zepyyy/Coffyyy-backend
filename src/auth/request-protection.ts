@@ -1,52 +1,46 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import {
 	ForbiddenException,
 	Injectable,
 	UnauthorizedException,
 } from "@nestjs/common";
-import { PrismaService } from "../prisma/prisma.service";
-import { CSRF_COOKIE, getCookie } from "./cookies";
-import { SessionLifecycle } from "./session-lifecycle";
-import type { SessionUser } from "./types/session-user";
+import { CSRF_COOKIE, getCookie, SESSION_COOKIE } from "./cookies";
+import { randomToken, sessionCsrfToken, tokenHash } from "./credentials";
+import { SESSION_IDLE_MS, SessionLifecycle } from "./session-lifecycle";
 
 @Injectable()
 export class RequestProtection {
-	constructor(
-		private readonly prisma: PrismaService,
-		private readonly sessions: SessionLifecycle,
-	) {}
+	constructor(private readonly sessions: SessionLifecycle) {}
 
 	async refreshCsrf(cookieHeader: string | undefined) {
-		try {
-			const user = await this.sessions.validate(cookieHeader);
-			const csrfToken = randomBytes(32).toString("base64url");
-			await this.prisma.session.update({
-				where: { id: user.sessionId },
-				data: { csrfTokenHash: this.hash(csrfToken) },
-			});
-			return csrfToken;
-		} catch (error) {
-			if (!(error instanceof UnauthorizedException)) throw error;
-			return randomBytes(32).toString("base64url");
+		const sessionToken = getCookie(cookieHeader, SESSION_COOKIE);
+		if (sessionToken) {
+			const csrfToken = sessionCsrfToken(sessionToken);
+			try {
+				const { absoluteExpiresAt } = await this.sessions.validate(
+					sessionToken,
+					csrfToken,
+				);
+				return { csrfToken, absoluteExpiresAt };
+			} catch (error) {
+				if (!(error instanceof UnauthorizedException)) throw error;
+			}
 		}
+		return {
+			csrfToken: randomToken(),
+			absoluteExpiresAt: new Date(Date.now() + SESSION_IDLE_MS),
+		};
 	}
 
-	async assertMutation(
+	assertMutation(
 		cookieHeader: string | undefined,
 		headerValue: string | string[] | undefined,
-		user: SessionUser,
+		csrfTokenHash: string,
 	) {
-		this.assertTokens(cookieHeader, headerValue);
-		const headerToken = this.firstHeaderValue(headerValue);
-		if (!headerToken) throw new ForbiddenException("CSRF validation failed");
-		const session = await this.prisma.session.findUnique({
-			where: { id: user.sessionId },
-		});
-		if (
-			!session ||
-			session.revokedAt ||
-			!this.matchesHash(headerToken, session.csrfTokenHash)
-		)
+		const token = this.assertPublic(cookieHeader, headerValue);
+		const actual = Buffer.from(tokenHash(token));
+		const expected = Buffer.from(csrfTokenHash);
+		if (actual.length !== expected.length || !timingSafeEqual(actual, expected))
 			throw new ForbiddenException("CSRF validation failed");
 	}
 
@@ -54,32 +48,10 @@ export class RequestProtection {
 		cookieHeader: string | undefined,
 		headerValue: string | string[] | undefined,
 	) {
-		this.assertTokens(cookieHeader, headerValue);
-	}
-
-	private assertTokens(
-		cookieHeader: string | undefined,
-		headerValue: string | string[] | undefined,
-	) {
 		const cookieToken = getCookie(cookieHeader, CSRF_COOKIE);
-		const headerToken = this.firstHeaderValue(headerValue);
-		if (!cookieToken || !headerToken || cookieToken !== headerToken)
+		const token = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+		if (!token || cookieToken !== token)
 			throw new ForbiddenException("CSRF validation failed");
-	}
-
-	private firstHeaderValue(value: string | string[] | undefined) {
-		return Array.isArray(value) ? value[0] : value;
-	}
-
-	private hash(value: string) {
-		return createHash("sha256").update(value).digest("hex");
-	}
-
-	private matchesHash(value: string, expectedHash: string) {
-		const actual = Buffer.from(this.hash(value), "utf8");
-		const expected = Buffer.from(expectedHash, "utf8");
-		return (
-			actual.length === expected.length && timingSafeEqual(actual, expected)
-		);
+		return token;
 	}
 }

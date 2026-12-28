@@ -3,7 +3,7 @@ import {
 	ConflictException,
 	Injectable,
 } from "@nestjs/common";
-import type { InputJsonValue } from "../generated/prisma/internal/prismaNamespace";
+import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import {
 	type Snapshot,
@@ -12,75 +12,70 @@ import {
 	SnapshotValidationError,
 } from "./snapshot";
 
+type StoredSnapshot = { snapshot: unknown; snapshotVersion: number };
+
 @Injectable()
 export class WorkspaceService {
 	private readonly snapshotDocument = new SnapshotDocument();
 
 	constructor(private readonly prisma: PrismaService) {}
 
-	async getSnapshot(userId: number) {
-		const user = await this.prisma.user.findUnique({
-			where: { id: userId },
-			select: { snapshot: true, snapshotVersion: true },
-		});
+	async getSnapshot(userId: number, cachedVersion?: number) {
+		// Avoid transferring the JSONB document on a cache hit without adding
+		// a second round trip when a cached copy is stale.
+		const [user] = await this.prisma.$queryRaw<StoredSnapshot[]>`
+			SELECT "snapshotVersion",
+				CASE WHEN "snapshotVersion" = ${cachedVersion ?? null}::integer
+					THEN NULL ELSE "snapshot" END AS "snapshot"
+			FROM "User" WHERE "id" = ${userId}
+		`;
 		if (!user) throw new BadRequestException("Workspace not found");
-		return {
-			snapshot: this.snapshotDocument.fromStored(user.snapshot),
-			version: user.snapshotVersion,
-		};
+		if (user.snapshotVersion === cachedVersion) return null;
+		return this.readStored(user);
 	}
 
 	async putSnapshot(userId: number, value: unknown, ifMatch?: string) {
-		const snapshot = this.validateSnapshot(value);
-		const expectedVersion = Number(ifMatch);
-		if (!Number.isInteger(expectedVersion) || expectedVersion < 0)
+		// Leave room for the increment in PostgreSQL's signed 32-bit column.
+		if (!ifMatch || !/^\d+$/.test(ifMatch) || Number(ifMatch) >= 2147483647)
 			throw new BadRequestException("If-Match snapshot version required");
-
-		return await this.prisma.$transaction(async (tx) => {
-			const current = await tx.user.findUnique({
-				where: { id: userId },
-				select: { snapshot: true, snapshotVersion: true },
-			});
-			if (!current) throw new BadRequestException("Workspace not found");
-			const updated = await tx.user.updateMany({
-				where: { id: userId, snapshotVersion: expectedVersion },
+		const snapshot = this.validateSnapshot(value);
+		try {
+			const updated = await this.prisma.user.update({
+				where: { id: userId, snapshotVersion: Number(ifMatch) },
 				data: {
-					snapshot: snapshot as unknown as InputJsonValue,
+					snapshot: snapshot as unknown as Prisma.InputJsonValue,
 					snapshotVersion: { increment: 1 },
 				},
-			});
-			if (updated.count === 0) {
-				const latest = await tx.user.findUnique({
-					where: { id: userId },
-					select: { snapshot: true, snapshotVersion: true },
-				});
-				if (
-					latest &&
-					this.sameSnapshot(
-						this.snapshotDocument.fromStored(latest.snapshot),
-						snapshot,
-					)
-				)
-					return {
-						snapshot: this.snapshotDocument.fromStored(latest.snapshot),
-						version: latest.snapshotVersion,
-					};
-				throw new ConflictException("Cloud snapshot changed");
-			}
-			const updatedUser = await tx.user.findUnique({
-				where: { id: userId },
 				select: { snapshot: true, snapshotVersion: true },
 			});
-			if (!updatedUser) throw new BadRequestException("Workspace not found");
-			return {
-				snapshot: this.snapshotDocument.fromStored(updatedUser.snapshot),
-				version: updatedUser.snapshotVersion,
-			};
-		});
+			return this.readStored(updated);
+		} catch (error) {
+			if (
+				!(error instanceof Prisma.PrismaClientKnownRequestError) ||
+				error.code !== "P2025"
+			)
+				throw error;
+		}
+
+		// A conditional miss can be an already committed write whose reply
+		// was lost. Compare against the winner, including any schema upgrade.
+		const latest = await this.getSnapshot(userId);
+		if (latest && this.snapshotDocument.equivalent(latest.snapshot, snapshot))
+			return latest;
+		throw new ConflictException("Cloud snapshot changed");
 	}
 
-	private sameSnapshot(left: Snapshot, right: Snapshot) {
-		return this.snapshotDocument.equivalent(left, right);
+	private readStored({ snapshot, snapshotVersion }: StoredSnapshot) {
+		try {
+			return {
+				snapshot: this.snapshotDocument.fromStored(snapshot),
+				version: snapshotVersion,
+			};
+		} catch (error) {
+			if (error instanceof SnapshotValidationError)
+				throw new ConflictException("Stored snapshot needs repair");
+			throw error;
+		}
 	}
 
 	private validateSnapshot(value: unknown): Snapshot {

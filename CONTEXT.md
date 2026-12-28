@@ -12,13 +12,17 @@ brews, recipes, stable local IDs, and their relationships. Snapshot PUT replaces
 cloud state atomically with an `If-Match` version guard. Fields outside the
 schema are stripped.
 
-**Schema version**: `schemaVersion` of a snapshot, currently `2`. Older stored
-snapshots are upgraded in memory on read (`upgradeSnapshot`) and persisted on
-the next write; PUT accepts only the current version.
+**Schema version** is currently `3`. Reads upgrade supported v1 and v2 snapshots
+in memory. PUT accepts only v3 and persists the upgraded form on the next save.
+Keep local data when the server reports that stored data needs repair.
 
 **Brew method**: `espresso | pour-over | moka`. Each machine has one; each brew
 stores its own copy. Recipes exist for espresso and pour-over only, and a brew
 linked to a recipe has the recipe's method.
+
+**Pour schedule** is an optional sequence of cumulative fractions in a pour-over
+recipe. Times start at zero and increase. Fractions increase from a positive
+value to one. A brew can record use of the built-in schedule with `starterPours`.
 
 **Sync code**: Reusable reconnect credential. Plaintext exists only in the
 request/response path; the database stores its hash.
@@ -27,8 +31,12 @@ request/response path; the database stores its hash.
 
 - Local data is the frontend source of truth; cloud sync is opt-in.
 - GET/PUT workspace snapshot are the only application-data routes.
-- Auth uses cookie sessions and CSRF protection. Reconnect pairs with the
+- Cookie sessions expire after 30 idle days or 90 days total. Every mutation
+  requires matching CSRF cookie and header values. Reconnect pairs with the
   existing sync code and never creates a workspace implicitly.
+- Snapshot PUT accepts up to 5 MiB of JSON. Use the decimal `version` from the
+  response in `If-Match`. GET supports conditional reads with `If-None-Match`
+  and the ETag returned for that workspace.
 - Snapshot replacement is last-write-wins only when the expected version
   matches; an equivalent retry is idempotent and a different stale write gets
   `409 Conflict`.
@@ -39,8 +47,10 @@ request/response path; the database stores its hash.
 - No relational Bean/Brew/Machine tables: the server never queries workspace
   data, so the snapshot is its only storage. Revisit if cross-workspace
   features (sharing, server-side stats) appear.
-- `src/workspace/snapshot.schema.ts` is the snapshot contract. `bun run
-  openapi` copies it into `docs/openapi.json`; the frontend generates its
-  types from that file. A spec fails if the two drift.
+- `src/workspace/snapshot.schema.ts` is the snapshot contract. Run
+  `bun run openapi` to update `docs/openapi.json`. The frontend generates
+  types from this document and Swagger serves it at `/api-json`.
+- The database keeps up to ten older copies per workspace for operator
+  recovery only (ADR 0004). Sessions are deleted once expired.
 - Duplicate workspaces are never deleted automatically; use the documented
   owner-scoped read-only audit before any explicit cleanup.

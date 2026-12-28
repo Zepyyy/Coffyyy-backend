@@ -1,3 +1,4 @@
+import { bean } from "../../test/bean.fixture";
 import {
 	methodFromMachineType,
 	SnapshotDocument,
@@ -10,23 +11,6 @@ const omit = <T extends object, K extends keyof T>(row: T, key: K) =>
 	Object.fromEntries(
 		Object.entries(row).filter(([name]) => name !== key),
 	) as Omit<T, K>;
-
-const bean = {
-	localId: "bean-1",
-	name: "Ethiopia",
-	rating: 0,
-	roastLevel: 3,
-	origin: [],
-	process: [],
-	variety: [],
-	brand: "",
-	flavors: [],
-	status: "New",
-	dominantNote: "Fruity",
-	botanic: "Arabica",
-	designation: "Pure Origin",
-	finished: false,
-};
 
 const validSnapshot = {
 	schemaVersion: 3 as const,
@@ -211,6 +195,48 @@ describe("SnapshotDocument", () => {
 		});
 	});
 
+	it("keeps reading stored snapshots that predate newer rules", () => {
+		const v1 = document.fromStored({
+			...v1Snapshot,
+			transient: true,
+			beans: [{ ...bean, tastingNotes: ["Plum"] }],
+			machines: [{ ...v1Snapshot.machines[0], induction: true }],
+			brews: [],
+			recipes: [{ invalid: true }],
+		});
+		expect(v1.beans).toEqual([bean]);
+		expect(v1.machines[0]).not.toHaveProperty("induction");
+		expect(v1.recipes).toEqual([]);
+
+		const recipe = { ...validSnapshot.recipes[0], name: " ", createdAt: "" };
+		const v3 = { ...validSnapshot, recipes: [recipe] };
+		expect(document.fromStored(v3).recipes).toEqual([recipe]);
+		expect(() => document.validate(v3)).toThrow(
+			new SnapshotValidationError("Invalid name in recipes[0]"),
+		);
+		expect(() =>
+			document.validate({ ...v3, recipes: [{ ...recipe, name: "Ok" }] }),
+		).toThrow(new SnapshotValidationError("Invalid createdAt in recipes[0]"));
+	});
+
+	it("reports malformed stored rows instead of dropping them", () => {
+		expect(() =>
+			document.fromStored({ ...v1Snapshot, beans: [bean, null] }),
+		).toThrow(SnapshotValidationError);
+	});
+
+	it("rejects text PostgreSQL cannot store", () => {
+		const save = (patch: object) =>
+			document.validate({ ...validSnapshot, beans: [{ ...bean, ...patch }] });
+		expect(() => save({ name: "a\0b" })).toThrow(
+			new SnapshotValidationError("Invalid name in beans[0]"),
+		);
+		expect(() => save({ origin: ["\ud800"] })).toThrow(
+			new SnapshotValidationError("Invalid origin in beans[0]"),
+		);
+		expect(() => save({ name: "☕ \u{1f600} é" })).not.toThrow();
+	});
+
 	it("accepts a valid v3 snapshot", () => {
 		expect(document.validate(validSnapshot)).toEqual(validSnapshot);
 	});
@@ -291,7 +317,7 @@ describe("SnapshotDocument", () => {
 			],
 		])("rejects a schedule %s", (_label, recipe) => {
 			expect(() => document.validate(withRecipe(recipe))).toThrow(
-				new SnapshotValidationError("Invalid pour schedule"),
+				new SnapshotValidationError("Invalid pour schedule in recipes[0]"),
 			);
 		});
 
@@ -302,7 +328,7 @@ describe("SnapshotDocument", () => {
 			["missing fraction", [{ atSeconds: 0 }]],
 		])("rejects malformed pours (%s)", (_label, pours) => {
 			expect(() => document.validate(withRecipe({ ...v60, pours }))).toThrow(
-				new SnapshotValidationError("Invalid pours"),
+				new SnapshotValidationError("Invalid pours in recipes[0]"),
 			);
 		});
 	});
@@ -322,25 +348,31 @@ describe("SnapshotDocument", () => {
 				...validSnapshot,
 				beans: [{ ...bean, rating: "bad" }],
 			}),
-		).toThrow(new SnapshotValidationError("Invalid rating"));
+		).toThrow(new SnapshotValidationError("Invalid rating in beans[0]"));
 		expect(() =>
 			document.validate({
 				...validSnapshot,
 				brews: [{ ...validSnapshot.brews[0], beanLocalId: "missing" }],
 			}),
-		).toThrow(new SnapshotValidationError("Invalid brew relationship"));
+		).toThrow(
+			new SnapshotValidationError("Invalid brew relationship in brews[0]"),
+		);
 		expect(() =>
 			document.validate({
 				...validSnapshot,
 				brews: [{ ...validSnapshot.brews[0], recipeLocalId: "missing" }],
 			}),
-		).toThrow(new SnapshotValidationError("Invalid brew relationship"));
+		).toThrow(
+			new SnapshotValidationError("Invalid brew relationship in brews[0]"),
+		);
 		expect(() =>
 			document.validate({
 				...validSnapshot,
 				recipes: [{ ...validSnapshot.recipes[0], beanLocalId: "missing" }],
 			}),
-		).toThrow(new SnapshotValidationError("Invalid recipe relationship"));
+		).toThrow(
+			new SnapshotValidationError("Invalid recipe relationship in recipes[0]"),
+		);
 	});
 
 	it("rejects a brew whose method differs from its recipe", () => {
@@ -349,7 +381,11 @@ describe("SnapshotDocument", () => {
 				...validSnapshot,
 				recipes: [{ ...validSnapshot.recipes[0], method: "pour-over" }],
 			}),
-		).toThrow(new SnapshotValidationError("Brew method differs from recipe"));
+		).toThrow(
+			new SnapshotValidationError(
+				"Brew method differs from recipe in brews[0]",
+			),
+		);
 	});
 
 	it("rejects moka recipes, empty recipe names, and bad method values", () => {
@@ -359,25 +395,25 @@ describe("SnapshotDocument", () => {
 				brews: [],
 				recipes: [{ ...validSnapshot.recipes[0], method: "moka" }],
 			}),
-		).toThrow(new SnapshotValidationError("Invalid method"));
+		).toThrow(new SnapshotValidationError("Invalid method in recipes[0]"));
 		expect(() =>
 			document.validate({
 				...validSnapshot,
 				recipes: [{ ...validSnapshot.recipes[0], name: "" }],
 			}),
-		).toThrow(new SnapshotValidationError("Invalid name"));
+		).toThrow(new SnapshotValidationError("Invalid name in recipes[0]"));
 		expect(() =>
 			document.validate({
 				...validSnapshot,
 				brews: [{ ...validSnapshot.brews[0], heat: "hot" }],
 			}),
-		).toThrow(new SnapshotValidationError("Invalid heat"));
+		).toThrow(new SnapshotValidationError("Invalid heat in brews[0]"));
 		expect(() =>
 			document.validate({
 				...validSnapshot,
 				machines: [omit(validSnapshot.machines[0], "method")],
 			}),
-		).toThrow(new SnapshotValidationError("Invalid method"));
+		).toThrow(new SnapshotValidationError("Invalid method in machines[0]"));
 	});
 
 	it("requires the recipes collection", () => {
@@ -398,16 +434,15 @@ describe("SnapshotDocument", () => {
 	});
 
 	it("reports missing fields and bad enums by field name", () => {
-		const { name: _name, ...nameless } = bean;
 		expect(() =>
-			document.validate({ ...validSnapshot, beans: [nameless] }),
-		).toThrow(new SnapshotValidationError("Invalid name"));
+			document.validate({ ...validSnapshot, beans: [omit(bean, "name")] }),
+		).toThrow(new SnapshotValidationError("Invalid name in beans[0]"));
 		expect(() =>
 			document.validate({
 				...validSnapshot,
 				beans: [{ ...bean, designation: "Pure origin" }],
 			}),
-		).toThrow(new SnapshotValidationError("Invalid designation"));
+		).toThrow(new SnapshotValidationError("Invalid designation in beans[0]"));
 		expect(() =>
 			document.validate({ ...validSnapshot, schemaVersion: 4 }),
 		).toThrow(
@@ -424,6 +459,25 @@ describe("SnapshotDocument", () => {
 		).not.toThrow();
 	});
 
+	it("points at the rejected row, not just the first", () => {
+		const brew = validSnapshot.brews[0];
+		const save = (last: object) =>
+			document.validate({
+				...validSnapshot,
+				brews: [brew, { ...brew, localId: "brew-2" }, last],
+			});
+		const third = { ...brew, localId: "brew-3" };
+		expect(() => save({ ...third, grindSize: "fine" })).toThrow(
+			new SnapshotValidationError("Invalid grindSize in brews[2]"),
+		);
+		expect(() => save(omit(third, "grindSize"))).toThrow(
+			new SnapshotValidationError("Invalid grindSize in brews[2]"),
+		);
+		expect(() => save({ ...third, date: "soon" })).toThrow(
+			new SnapshotValidationError("Invalid brew date in brews[2]"),
+		);
+	});
+
 	it("rejects duplicate local IDs", () => {
 		expect(() =>
 			document.validate({
@@ -431,7 +485,7 @@ describe("SnapshotDocument", () => {
 				brews: [validSnapshot.brews[0], { ...validSnapshot.brews[0] }],
 			}),
 		).toThrow(
-			new SnapshotValidationError("Duplicate or missing brew local ID"),
+			new SnapshotValidationError("Duplicate or missing localId in brews[1]"),
 		);
 		expect(() =>
 			document.validate({
@@ -439,7 +493,7 @@ describe("SnapshotDocument", () => {
 				recipes: [validSnapshot.recipes[0], { ...validSnapshot.recipes[0] }],
 			}),
 		).toThrow(
-			new SnapshotValidationError("Duplicate or missing recipe local ID"),
+			new SnapshotValidationError("Duplicate or missing localId in recipes[1]"),
 		);
 	});
 
@@ -458,5 +512,25 @@ describe("SnapshotDocument", () => {
 			recipes: [...withTwo.recipes].reverse(),
 		};
 		expect(document.equivalent(withTwo, reordered)).toBe(true);
+	});
+
+	it("treats pour order and extra fields as differences", () => {
+		const withRecipe = (patch: object) => ({
+			...validSnapshot,
+			recipes: [{ ...validSnapshot.recipes[0], ...patch }],
+		});
+		const pours = [
+			{ atSeconds: 0, fraction: 0.5 },
+			{ atSeconds: 30, fraction: 1 },
+		];
+		expect(
+			document.equivalent(
+				withRecipe({ pours }),
+				withRecipe({ pours: [...pours].reverse() }),
+			),
+		).toBe(false);
+		expect(document.equivalent(withRecipe({}), withRecipe({ notes: "" }))).toBe(
+			false,
+		);
 	});
 });

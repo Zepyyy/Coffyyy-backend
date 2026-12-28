@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Coffyyy API",
-    "description": "The Coffyyy backend API for managing coffee workspaces, beans, machines, and brews.\n\n## Authentication\nThis API uses a cookie-based session system with CSRF protection. All requests\n(except public endpoints) require:\n- A valid `coffyyy_session` cookie\n- A valid `X-CSRF-Token` header or `coffyyy_csrf` cookie\n\n## Workspace Access\n- Use `/auth/sync/enable` to create a new workspace and get a sync code\n- Use `/auth/sync/pair` with an existing sync code to access a workspace\n- Session endpoints manage the current authenticated session",
+    "description": "Cloud sync for coffee workspaces. Send cookies with each request. Protected routes use the HttpOnly coffyyy_session cookie. For POST and PUT send both the coffyyy_csrf cookie and the same value in X-CSRF-Token.\n\nCall GET /auth/sync/csrf before creating or pairing a workspace. Store the sync code securely. Use the csrfToken returned by enable or pair for subsequent mutations.",
     "version": "0.2.0",
     "contact": {
       "name": "Coffyyy",
@@ -10,6 +10,10 @@
     }
   },
   "servers": [
+    {
+      "url": "/api",
+      "description": "Current host"
+    },
     {
       "url": "http://localhost:3000/api",
       "description": "Local development server"
@@ -25,7 +29,7 @@
   ],
   "security": [
     {
-      "csrf": []
+      "session": []
     }
   ],
   "paths": {
@@ -33,7 +37,7 @@
       "get": {
         "tags": ["App"],
         "summary": "Root endpoint",
-        "description": "Legacy root endpoint that returns a simple message",
+        "description": "Returns a greeting for the authenticated session.",
         "operationId": "getHello",
         "responses": {
           "200": {
@@ -46,6 +50,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -75,7 +85,7 @@
       "get": {
         "tags": ["Authentication"],
         "summary": "Get CSRF token",
-        "description": "Returns a new CSRF token and sets the CSRF cookie. This endpoint is public and can be used to bootstrap the authentication flow.",
+        "description": "Returns the CSRF token and sets the matching cookie. A valid session can reuse its token.",
         "operationId": "getCsrf",
         "security": [],
         "responses": {
@@ -96,6 +106,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -106,7 +119,12 @@
         "summary": "Create workspace and sync code",
         "description": "Creates a new workspace, session, and generates a permanent reusable sync code. This is the first step for new users to create their workspace.",
         "operationId": "enableSync",
-        "security": [],
+        "security": [
+          {
+            "csrfCookie": [],
+            "csrf": []
+          }
+        ],
         "requestBody": {
           "description": "No body required, but CSRF validation is performed",
           "content": {
@@ -139,6 +157,9 @@
           },
           "403": {
             "$ref": "#/components/responses/CsrfInvalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -149,7 +170,12 @@
         "summary": "Pair with existing workspace",
         "description": "Connects to an existing workspace using a sync code. The sync code is reusable and does not expire. Creates a new session for the workspace.",
         "operationId": "pair",
-        "security": [],
+        "security": [
+          {
+            "csrfCookie": [],
+            "csrf": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -179,11 +205,8 @@
               }
             }
           },
-          "403": {
-            "$ref": "#/components/responses/CsrfInvalid"
-          },
-          "404": {
-            "description": "Sync code not found",
+          "401": {
+            "description": "Unable to pair with the supplied code.",
             "content": {
               "application/json": {
                 "schema": {
@@ -191,6 +214,12 @@
                 }
               }
             }
+          },
+          "403": {
+            "$ref": "#/components/responses/CsrfInvalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -214,6 +243,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -238,8 +270,21 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/CsrfInvalid"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrfCookie": [],
+            "csrf": []
+          }
+        ]
       }
     },
     "/auth/sync/code/rotate": {
@@ -249,7 +294,7 @@
         "description": "Generates a new sync code for the workspace, invalidating the previous one. The new code is returned in the response.",
         "operationId": "rotateCode",
         "responses": {
-          "200": {
+          "201": {
             "description": "New sync code generated",
             "content": {
               "application/json": {
@@ -261,8 +306,21 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/CsrfInvalid"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrfCookie": [],
+            "csrf": []
+          }
+        ]
       }
     },
     "/auth/sync/sessions/revoke": {
@@ -285,15 +343,28 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/CsrfInvalid"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrfCookie": [],
+            "csrf": []
+          }
+        ]
       }
     },
     "/workspace/snapshot": {
       "get": {
         "tags": ["Workspace"],
         "summary": "Get workspace snapshot",
-        "description": "Returns the current workspace snapshot containing beans, machines, and brews. The snapshot includes version information for optimistic concurrency control.",
+        "description": "Reads the current workspace version and its beans, machines, brews and recipes. Older supported snapshots are upgraded in memory.",
         "operationId": "getSnapshot",
         "responses": {
           "200": {
@@ -304,12 +375,52 @@
                   "$ref": "#/components/schemas/SnapshotResponse"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Weak validator scoped to this workspace and snapshot schema.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "private, no-cache",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Includes Cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
+          "304": {
+            "description": "Use the previously fetched representation.",
+            "headers": {
+              "ETag": {
+                "description": "Weak validator scoped to this workspace and snapshot schema.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "private, no-cache",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Vary": {
+                "description": "Includes Cookie.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
-          "404": {
+          "400": {
             "description": "Workspace not found",
             "content": {
               "application/json": {
@@ -318,13 +429,39 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "description": "Stored snapshot needs repair. Keep local data and resolve before syncing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "ETag from a previous GET for this workspace. A matching representation returns 304.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       },
       "put": {
         "tags": ["Workspace"],
         "summary": "Update workspace snapshot",
-        "description": "Updates the workspace snapshot with new data. Uses If-Match header for optimistic concurrency control to prevent overwriting changes.",
+        "description": "Atomically replaces the whole snapshot when If-Match matches. A stale but equivalent retry returns the saved document and version. Unrecognized fields are stripped.",
         "operationId": "putSnapshot",
         "parameters": [
           {
@@ -339,7 +476,8 @@
                 "$ref": "#/components/schemas/Snapshot"
               }
             }
-          }
+          },
+          "description": "Current snapshot schema only. JSON body limit is 5 MiB (5,242,880 bytes)."
         },
         "responses": {
           "200": {
@@ -353,7 +491,7 @@
             }
           },
           "400": {
-            "description": "Invalid snapshot data",
+            "description": "Invalid snapshot data, invalid or missing If-Match, or missing workspace.",
             "content": {
               "application/json": {
                 "schema": {
@@ -365,8 +503,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "description": "Workspace not found",
+          "403": {
+            "$ref": "#/components/responses/CsrfInvalid"
+          },
+          "409": {
+            "description": "Cloud snapshot changed, client schema outdated, or stored snapshot needs repair. Check the message before retrying.",
             "content": {
               "application/json": {
                 "schema": {
@@ -375,8 +516,8 @@
               }
             }
           },
-          "409": {
-            "description": "Snapshot version conflict - data has changed (\"Cloud snapshot changed\"), or outdated client sent an older schema (\"Client outdated: snapshot schema 1 is no longer accepted\")",
+          "413": {
+            "description": "Snapshot exceeds 5 MiB. Reduce the payload before retrying.",
             "content": {
               "application/json": {
                 "schema": {
@@ -384,29 +525,51 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrfCookie": [],
+            "csrf": []
+          }
+        ]
       }
     }
   },
   "components": {
     "securitySchemes": {
+      "session": {
+        "type": "apiKey",
+        "name": "coffyyy_session",
+        "in": "cookie",
+        "description": "HttpOnly session cookie, valid for 30 idle days up to 90 days from creation."
+      },
+      "csrfCookie": {
+        "type": "apiKey",
+        "name": "coffyyy_csrf",
+        "in": "cookie",
+        "description": "Must match the X-CSRF-Token header."
+      },
       "csrf": {
         "type": "apiKey",
         "name": "X-CSRF-Token",
         "in": "header",
-        "description": "CSRF token for request validation"
+        "description": "Use the csrfToken from the latest CSRF, enable or pair response."
       }
     },
     "parameters": {
       "IfMatch": {
         "name": "If-Match",
         "in": "header",
-        "description": "Current snapshot version for optimistic concurrency control",
+        "description": "Current snapshot version as decimal digits from 0 to 2147483646. Use the version in the JSON response, not the ETag.",
         "required": true,
         "schema": {
           "type": "string",
-          "pattern": "^[\\d]+$",
+          "pattern": "^[0-9]+$",
           "example": "0"
         }
       }
@@ -455,11 +618,6 @@
             "description": "Database connection status",
             "enum": ["up", "down"],
             "example": "up"
-          },
-          "message": {
-            "type": "string",
-            "description": "Error message if database is down",
-            "example": null
           }
         },
         "required": ["status"]
@@ -487,7 +645,8 @@
             "type": "string",
             "description": "Permanent reusable workspace sync code",
             "example": "ABCD1234",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 200
           }
         },
         "required": ["code"]
@@ -543,23 +702,31 @@
       "SessionInfo": {
         "type": "object",
         "properties": {
-          "sub": {
-            "type": "number",
-            "description": "User ID (workspace owner)",
-            "example": 1
-          },
-          "sessionId": {
-            "type": "string",
-            "description": "Current session ID",
-            "example": "session-uuid-string"
+          "authenticated": {
+            "type": "boolean",
+            "example": true
           },
           "workspaceId": {
-            "type": "number",
-            "description": "Workspace ID",
+            "type": "integer",
             "example": 1
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Current idle expiration, capped by absoluteExpiresAt."
+          },
+          "absoluteExpiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last possible expiration of this session."
           }
         },
-        "required": ["sub", "sessionId"]
+        "required": [
+          "authenticated",
+          "workspaceId",
+          "expiresAt",
+          "absoluteExpiresAt"
+        ]
       },
       "RotateCodeResponse": {
         "type": "object",
@@ -615,9 +782,10 @@
             "$ref": "#/components/schemas/Snapshot"
           },
           "version": {
-            "type": "number",
+            "type": "integer",
             "description": "Current snapshot version for concurrency control",
-            "example": 0
+            "example": 0,
+            "minimum": 0
           }
         },
         "required": ["snapshot", "version"]
@@ -863,7 +1031,7 @@
             "example": "Bad Request"
           }
         },
-        "required": ["statusCode", "message", "error"]
+        "required": ["statusCode", "message"]
       },
       "Recipe": {
         "type": "object",
@@ -956,7 +1124,7 @@
             },
             "example": {
               "statusCode": 401,
-              "message": "Unauthorized",
+              "message": "Session required",
               "error": "Unauthorized"
             }
           }
@@ -971,8 +1139,28 @@
             },
             "example": {
               "statusCode": 403,
-              "message": "Invalid CSRF token",
+              "message": "CSRF validation failed",
               "error": "Forbidden"
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "Too many enrollment or pairing attempts. Wait for the rate-limit window to reset.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Session service unavailable. Keep existing credentials and retry later.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
             }
           }
         }

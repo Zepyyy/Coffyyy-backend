@@ -1,22 +1,36 @@
-import { Test, TestingModule } from "@nestjs/testing";
+import { Test } from "@nestjs/testing";
 import { AppController } from "./app.controller";
 import { AppService } from "./app.service";
+import { PrismaService } from "./prisma/prisma.service";
 
 describe("AppController", () => {
-	let appController: AppController;
+	const query = jest.fn();
+	let controller: AppController;
 
-	beforeEach(async () => {
-		const app: TestingModule = await Test.createTestingModule({
+	beforeAll(async () => {
+		const app = await Test.createTestingModule({
 			controllers: [AppController],
-			providers: [AppService],
+			providers: [
+				AppService,
+				{ provide: PrismaService, useValue: { $queryRaw: query } },
+			],
 		}).compile();
-
-		appController = app.get<AppController>(AppController);
+		controller = app.get(AppController);
 	});
 
-	describe("root", () => {
-		it('should return "Hello World!"', () => {
-			expect(appController.getHello()).toBe("Hello World!");
+	it("reports database connectivity", async () => {
+		query.mockResolvedValueOnce([{ result: 1 }]);
+		await expect(controller.getHealth()).resolves.toMatchObject({
+			status: "healthy",
+			checks: { database: { status: "up" } },
 		});
+		expect(query).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps database errors out of the public health response", async () => {
+		query.mockRejectedValueOnce(new Error("sensitive connection details"));
+		const health = await controller.getHealth();
+		expect(health.status).toBe("unhealthy");
+		expect(health.checks.database).toEqual({ status: "down" });
 	});
 });

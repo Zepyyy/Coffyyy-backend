@@ -8,13 +8,22 @@ info:
 http:
   method: POST
   url: "{{baseUrl}}/auth/sync/pair"
+  headers:
+    - name: X-CSRF-Token
+      value: "{{CSRF-TOKEN}}"
   body:
     type: json
     data: |-
       {
-        "code": "ABCD1234"
+        "code": "{{SyncCode}}"
       }
   auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        if (res.body?.csrfToken) bru.setVar("CSRF-TOKEN", res.body.csrfToken);
 
 settings:
   encodeUrl: true
@@ -28,12 +37,15 @@ examples:
     description: Session created for existing workspace
     request:
       url: "{{baseUrl}}/auth/sync/pair"
+      headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       method: POST
       body:
         type: json
         data: |-
           {
-            "code": "ABCD1234"
+            "code": "{{SyncCode}}"
           }
     response:
       status: 201
@@ -54,12 +66,15 @@ examples:
     description: Forbidden - invalid or missing CSRF token
     request:
       url: "{{baseUrl}}/auth/sync/pair"
+      headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       method: POST
       body:
         type: json
         data: |-
           {
-            "code": "ABCD1234"
+            "code": "{{SyncCode}}"
           }
     response:
       status: 403
@@ -72,23 +87,26 @@ examples:
         data: |-
           {
             "statusCode": 403,
-            "message": "Invalid CSRF token",
+            "message": "CSRF validation failed",
             "error": "Forbidden"
           }
-  - name: 404 Response
-    description: Sync code not found
+  - name: 401 Response
+    description: Unable to pair with the supplied code.
     request:
       url: "{{baseUrl}}/auth/sync/pair"
+      headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       method: POST
       body:
         type: json
         data: |-
           {
-            "code": "ABCD1234"
+            "code": "{{SyncCode}}"
           }
     response:
-      status: 404
-      statusText: Not Found
+      status: 401
+      statusText: Unauthorized
       headers:
         - name: Content-Type
           value: application/json
@@ -96,9 +114,9 @@ examples:
         type: json
         data: |-
           {
-            "statusCode": 400,
-            "message": "Bad Request",
-            "error": "Bad Request"
+            "statusCode": 401,
+            "message": "Unable to pair workspace",
+            "error": "Unauthorized"
           }
 
-docs: Connects to an existing workspace using a sync code. The sync code is reusable and does not expire. Creates a new session for the workspace.
+docs: Set the secret SyncCode environment variable to the saved code. Run Get CSRF token first. Pairing creates a session on the existing workspace.

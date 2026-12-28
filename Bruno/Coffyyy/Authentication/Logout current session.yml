@@ -8,6 +8,9 @@ info:
 http:
   method: POST
   url: "{{baseUrl}}/auth/sync/logout"
+  headers:
+    - name: X-CSRF-Token
+      value: "{{CSRF-TOKEN}}"
   auth: inherit
 
 settings:
@@ -22,6 +25,9 @@ examples:
     description: Successfully logged out
     request:
       url: "{{baseUrl}}/auth/sync/logout"
+      headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       method: POST
     response:
       status: 204
@@ -33,6 +39,9 @@ examples:
     description: Unauthorized - no valid session
     request:
       url: "{{baseUrl}}/auth/sync/logout"
+      headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       method: POST
     response:
       status: 401
@@ -45,7 +54,7 @@ examples:
         data: |-
           {
             "statusCode": 401,
-            "message": "Unauthorized",
+            "message": "Session required",
             "error": "Unauthorized"
           }
 

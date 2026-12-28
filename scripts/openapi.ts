@@ -1,8 +1,8 @@
-// Copies the snapshot schema into docs/openapi.json.
-import { readFileSync, writeFileSync } from "node:fs";
-import { withSnapshotComponents } from "../src/workspace/openapi";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { apiDocument } from "../src/workspace/openapi";
 
-const spec = withSnapshotComponents(
-	JSON.parse(readFileSync("docs/openapi.json", "utf8")),
+writeFileSync(
+	join(__dirname, "../docs/openapi.json"),
+	`${JSON.stringify(apiDocument(), null, 2)}\n`,
 );
-writeFileSync("docs/openapi.json", `${JSON.stringify(spec, null, 2)}\n`);

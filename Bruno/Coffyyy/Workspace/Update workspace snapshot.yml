@@ -9,6 +9,8 @@ http:
   method: PUT
   url: "{{baseUrl}}/workspace/snapshot"
   headers:
+    - name: X-CSRF-Token
+      value: "{{CSRF-TOKEN}}"
     - name: If-Match
       value: "0"
       description: Current snapshot version for optimistic concurrency control
@@ -16,10 +18,11 @@ http:
     type: json
     data: |-
       {
-        "schemaVersion": 1,
+        "schemaVersion": 3,
         "beans": [],
         "machines": [],
-        "brews": []
+        "brews": [],
+        "recipes": []
       }
   auth: inherit
 
@@ -37,6 +40,8 @@ examples:
       url: "{{baseUrl}}/workspace/snapshot"
       method: PUT
       headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
         - name: If-Match
           value: "0"
           description: Current snapshot version for optimistic concurrency control
@@ -44,10 +49,11 @@ examples:
         type: json
         data: |-
           {
-            "schemaVersion": 1,
+            "schemaVersion": 3,
             "beans": [],
             "machines": [],
-            "brews": []
+            "brews": [],
+            "recipes": []
           }
     response:
       status: 200
@@ -60,30 +66,31 @@ examples:
         data: |-
           {
             "snapshot": {
-              "schemaVersion": 1,
+              "schemaVersion": 3,
               "beans": [],
               "machines": [],
-              "brews": []
+              "brews": [],
+              "recipes": []
             },
-            "version": 0
+            "version": 1
           }
   - name: 400 Response
-    description: Invalid snapshot data
+    description: Missing If-Match
     request:
       url: "{{baseUrl}}/workspace/snapshot"
       method: PUT
       headers:
-        - name: If-Match
-          value: "0"
-          description: Current snapshot version for optimistic concurrency control
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       body:
         type: json
         data: |-
           {
-            "schemaVersion": 1,
+            "schemaVersion": 3,
             "beans": [],
             "machines": [],
-            "brews": []
+            "brews": [],
+            "recipes": []
           }
     response:
       status: 400
@@ -96,7 +103,7 @@ examples:
         data: |-
           {
             "statusCode": 400,
-            "message": "Bad Request",
+            "message": "If-Match snapshot version required",
             "error": "Bad Request"
           }
   - name: 401 Response
@@ -105,6 +112,8 @@ examples:
       url: "{{baseUrl}}/workspace/snapshot"
       method: PUT
       headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
         - name: If-Match
           value: "0"
           description: Current snapshot version for optimistic concurrency control
@@ -112,10 +121,11 @@ examples:
         type: json
         data: |-
           {
-            "schemaVersion": 1,
+            "schemaVersion": 3,
             "beans": [],
             "machines": [],
-            "brews": []
+            "brews": [],
+            "recipes": []
           }
     response:
       status: 401
@@ -128,40 +138,8 @@ examples:
         data: |-
           {
             "statusCode": 401,
-            "message": "Unauthorized",
+            "message": "Session required",
             "error": "Unauthorized"
-          }
-  - name: 404 Response
-    description: Workspace not found
-    request:
-      url: "{{baseUrl}}/workspace/snapshot"
-      method: PUT
-      headers:
-        - name: If-Match
-          value: "0"
-          description: Current snapshot version for optimistic concurrency control
-      body:
-        type: json
-        data: |-
-          {
-            "schemaVersion": 1,
-            "beans": [],
-            "machines": [],
-            "brews": []
-          }
-    response:
-      status: 404
-      statusText: Not Found
-      headers:
-        - name: Content-Type
-          value: application/json
-      body:
-        type: json
-        data: |-
-          {
-            "statusCode": 400,
-            "message": "Bad Request",
-            "error": "Bad Request"
           }
   - name: 409 Response
     description: Snapshot version conflict - data has changed
@@ -169,6 +147,8 @@ examples:
       url: "{{baseUrl}}/workspace/snapshot"
       method: PUT
       headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
         - name: If-Match
           value: "0"
           description: Current snapshot version for optimistic concurrency control
@@ -176,10 +156,11 @@ examples:
         type: json
         data: |-
           {
-            "schemaVersion": 1,
+            "schemaVersion": 3,
             "beans": [],
             "machines": [],
-            "brews": []
+            "brews": [],
+            "recipes": []
           }
     response:
       status: 409
@@ -191,9 +172,9 @@ examples:
         type: json
         data: |-
           {
-            "statusCode": 400,
-            "message": "Bad Request",
-            "error": "Bad Request"
+            "statusCode": 409,
+            "message": "Cloud snapshot changed",
+            "error": "Conflict"
           }
 
-docs: Updates the workspace snapshot with new data. Uses If-Match header for optimistic concurrency control to prevent overwriting changes.
+docs: Replaces the entire workspace. The empty example targets a new workspace at version 0. For existing data, start from GET and set If-Match to its decimal version. Maximum JSON size is 5 MiB.

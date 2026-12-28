@@ -8,16 +8,30 @@ datasource db {
 }
 
 model User {
-    // Internal owner record; password remains inaccessible to browser roles.
+    // Internal owner record; password is a legacy hash, unused.
     id              Int             @id @default(autoincrement())
     username        String          @unique @default("")
-    password        String
+    password        String?
     sessions        Session[]
     syncCodes       SyncCode[]
+    backups         SnapshotBackup[]
     createdAt       DateTime        @default(now())
     updatedAt       DateTime        @updatedAt
     snapshotVersion Int             @default(0)
     snapshot        Json?
+}
+
+model SnapshotBackup {
+    // Written by a trigger on User, read by scripts/restore-snapshot.ts.
+    id              Int      @id @default(autoincrement())
+    userId          Int
+    snapshotVersion Int
+    snapshot        Json
+    reason          String
+    createdAt       DateTime @default(now())
+    user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    @@index([userId, createdAt])
 }
 
 model Session {

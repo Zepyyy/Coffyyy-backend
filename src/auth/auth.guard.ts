@@ -1,11 +1,11 @@
 import {
 	CanActivate,
 	ExecutionContext,
-	ForbiddenException,
 	Injectable,
 	UnauthorizedException,
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import { getCookie, SESSION_COOKIE } from "./cookies";
 import { IS_PUBLIC_KEY } from "./public.decorator";
 import { RequestProtection } from "./request-protection";
 import { SessionLifecycle } from "./session-lifecycle";
@@ -30,25 +30,21 @@ export class AuthGuard implements CanActivate {
 		if (isPublic) return true;
 
 		const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
-		try {
-			// Session sub becomes sole owner source for every protected controller.
-			request.user = await this.sessions.validate(request.headers.cookie);
-			if (MUTATING_METHODS.has(request.method)) {
-				// Cookies authenticate; header token blocks cross-site mutations.
-				await this.protection.assertMutation(
-					request.headers.cookie,
-					request.headers["x-csrf-token"],
-					request.user,
-				);
-			}
-			return true;
-		} catch (error) {
-			if (
-				error instanceof UnauthorizedException ||
-				error instanceof ForbiddenException
-			)
-				throw error;
-			throw new UnauthorizedException("Session required");
+		const sessionToken = getCookie(request.headers.cookie, SESSION_COOKIE);
+		if (!sessionToken) throw new UnauthorizedException("Session required");
+
+		const { csrfTokenHash, ...user } =
+			await this.sessions.validate(sessionToken);
+		if (MUTATING_METHODS.has(request.method)) {
+			// Cookies authenticate; header token blocks cross-site mutations.
+			this.protection.assertMutation(
+				request.headers.cookie,
+				request.headers["x-csrf-token"],
+				csrfTokenHash,
+			);
 		}
+		// Session sub becomes sole owner source for every protected controller.
+		request.user = user;
+		return true;
 	}
 }

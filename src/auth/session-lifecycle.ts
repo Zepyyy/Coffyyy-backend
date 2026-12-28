@@ -1,101 +1,116 @@
-import { createHash, randomBytes } from "node:crypto";
-import { Injectable, UnauthorizedException } from "@nestjs/common";
+import {
+	Injectable,
+	Logger,
+	type OnApplicationBootstrap,
+	type OnModuleDestroy,
+	ServiceUnavailableException,
+	UnauthorizedException,
+} from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
-import { getCookie, SESSION_COOKIE } from "./cookies";
+import { randomToken, sessionCsrfToken, tokenHash } from "./credentials";
 import type { SessionUser } from "./types/session-user";
 
-export interface SessionResult {
-	sessionToken: string;
-	csrfToken: string;
-	workspaceId: number;
-	expiresAt: Date;
-}
-
-const SESSION_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
+export const SESSION_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
+const PURGE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const SESSION_ABSOLUTE_MS = 90 * 24 * 60 * 60 * 1000;
 
+type ValidatedSession = SessionUser & { csrfTokenHash: string };
+
+export function newSession(now = new Date()) {
+	const sessionToken = randomToken();
+	const csrfToken = sessionCsrfToken(sessionToken);
+	const expiresAt = new Date(now.getTime() + SESSION_IDLE_MS);
+	const absoluteExpiresAt = new Date(now.getTime() + SESSION_ABSOLUTE_MS);
+	return {
+		credentials: { sessionToken, csrfToken, expiresAt, absoluteExpiresAt },
+		data: {
+			tokenHash: tokenHash(sessionToken),
+			csrfTokenHash: tokenHash(csrfToken),
+			expiresAt,
+			absoluteExpiresAt,
+		},
+	};
+}
+
 @Injectable()
-export class SessionLifecycle {
+export class SessionLifecycle
+	implements OnApplicationBootstrap, OnModuleDestroy
+{
+	private purgeTimer?: NodeJS.Timeout;
+
 	constructor(private readonly prisma: PrismaService) {}
 
-	async create(userId: number, now = new Date()): Promise<SessionResult> {
-		const sessionToken = randomBytes(32).toString("base64url");
-		const csrfToken = randomBytes(32).toString("base64url");
-		const absoluteExpiresAt = new Date(now.getTime() + SESSION_ABSOLUTE_MS);
-		const expiresAt = new Date(
-			Math.min(now.getTime() + SESSION_IDLE_MS, absoluteExpiresAt.getTime()),
-		);
+	onApplicationBootstrap() {
+		void this.purgeExpired();
+		this.purgeTimer = setInterval(
+			() => void this.purgeExpired(),
+			PURGE_INTERVAL_MS,
+		).unref();
+	}
 
+	onModuleDestroy() {
+		clearInterval(this.purgeTimer);
+	}
+
+	// Idle expiry never exceeds the absolute deadline, so it covers both.
+	async purgeExpired() {
+		try {
+			await this.prisma.$executeRaw`
+				DELETE FROM "Session"
+				WHERE "expiresAt" < (statement_timestamp() AT TIME ZONE 'UTC')
+			`;
+		} catch {
+			new Logger(SessionLifecycle.name).warn("Expired session purge failed");
+		}
+	}
+
+	async create(userId: number) {
+		const { data, credentials } = newSession();
 		await this.prisma.session.create({
-			data: {
-				tokenHash: this.hash(sessionToken),
-				csrfTokenHash: this.hash(csrfToken),
-				userId,
-				expiresAt,
-				absoluteExpiresAt,
-			},
+			data: { ...data, userId },
+			select: { id: true },
 		});
-		return { sessionToken, csrfToken, workspaceId: userId, expiresAt };
+		return { ...credentials, workspaceId: userId };
 	}
 
-	async validate(cookieHeader: string | undefined): Promise<SessionUser> {
-		const token = getCookie(cookieHeader, SESSION_COOKIE);
-		if (!token) throw new UnauthorizedException("Session required");
-
-		const session = await this.prisma.session.findUnique({
-			where: { tokenHash: this.hash(token) },
+	async validate(
+		token: string,
+		refreshCsrf?: string,
+	): Promise<ValidatedSession> {
+		const digest = tokenHash(token);
+		const csrfDigest = refreshCsrf ? tokenHash(refreshCsrf) : null;
+		// Prisma stores UTC timestamps without a timezone. The predicate is
+		// rechecked after row-lock waits, including concurrent revocation.
+		const [session] = await this.prisma.$queryRaw<ValidatedSession[]>`
+			UPDATE "Session"
+			SET "lastSeenAt" = GREATEST("lastSeenAt", statement_timestamp() AT TIME ZONE 'UTC'),
+			    "expiresAt" = LEAST("absoluteExpiresAt", GREATEST("expiresAt",
+			        (statement_timestamp() AT TIME ZONE 'UTC') + ${SESSION_IDLE_MS} * INTERVAL '1 millisecond')),
+			    "csrfTokenHash" = COALESCE(${csrfDigest}::text, "csrfTokenHash")
+			WHERE "tokenHash" = ${digest}
+			  AND "revokedAt" IS NULL
+			  AND "expiresAt" > (statement_timestamp() AT TIME ZONE 'UTC')
+			  AND "absoluteExpiresAt" > (statement_timestamp() AT TIME ZONE 'UTC')
+			RETURNING "userId" AS sub, "id" AS "sessionId",
+			          "expiresAt", "absoluteExpiresAt", "csrfTokenHash"
+		`.catch(() => {
+			throw new ServiceUnavailableException("Session service unavailable");
 		});
-		const now = new Date();
-		if (
-			!session ||
-			session.revokedAt ||
-			session.expiresAt <= now ||
-			session.absoluteExpiresAt <= now
-		)
-			throw new UnauthorizedException("Session required");
-
-		const expiresAt = new Date(
-			Math.min(
-				now.getTime() + SESSION_IDLE_MS,
-				session.absoluteExpiresAt.getTime(),
-			),
-		);
-		await this.prisma.session.update({
-			where: { id: session.id },
-			data: { lastSeenAt: now, expiresAt },
-		});
-		return { sub: session.userId, sessionId: session.id };
-	}
-
-	async inspect(user: SessionUser) {
-		const session = await this.prisma.session.findUnique({
-			where: { id: user.sessionId },
-		});
-		if (!session || session.revokedAt)
-			throw new UnauthorizedException("Session required");
-		return {
-			authenticated: true,
-			workspaceId: user.sub,
-			expiresAt: session.expiresAt,
-			absoluteExpiresAt: session.absoluteExpiresAt,
-		};
+		if (!session) throw new UnauthorizedException("Session required");
+		return session;
 	}
 
 	async logout(user: SessionUser) {
-		await this.prisma.session.updateMany({
-			where: { id: user.sessionId, userId: user.sub, revokedAt: null },
-			data: { revokedAt: new Date() },
-		});
+		await this.prisma.$executeRaw`
+			UPDATE "Session" SET "revokedAt" = (statement_timestamp() AT TIME ZONE 'UTC')
+			WHERE "id" = ${user.sessionId} AND "userId" = ${user.sub} AND "revokedAt" IS NULL
+		`;
 	}
 
 	async revokeAll(user: SessionUser) {
-		await this.prisma.session.updateMany({
-			where: { userId: user.sub, revokedAt: null },
-			data: { revokedAt: new Date() },
-		});
-	}
-
-	private hash(value: string) {
-		return createHash("sha256").update(value).digest("hex");
+		await this.prisma.$executeRaw`
+			UPDATE "Session" SET "revokedAt" = (statement_timestamp() AT TIME ZONE 'UTC')
+			WHERE "userId" = ${user.sub} AND "revokedAt" IS NULL
+		`;
 	}
 }

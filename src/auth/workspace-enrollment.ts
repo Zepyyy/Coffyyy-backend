@@ -1,13 +1,13 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
 	HttpException,
 	HttpStatus,
 	Injectable,
 	UnauthorizedException,
 } from "@nestjs/common";
-import * as bcrypt from "bcrypt";
 import { PrismaService } from "../prisma/prisma.service";
-import { SessionLifecycle, type SessionResult } from "./session-lifecycle";
+import { randomToken, tokenHash } from "./credentials";
+import { newSession, SessionLifecycle } from "./session-lifecycle";
 import type { SessionUser } from "./types/session-user";
 
 interface RateLimitEntry {
@@ -16,7 +16,7 @@ interface RateLimitEntry {
 }
 
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
-const MAX_PAIR_ATTEMPTS = 10;
+const MAX_TRACKED_KEYS = 50_000;
 
 @Injectable()
 export class WorkspaceEnrollment {
@@ -27,70 +27,67 @@ export class WorkspaceEnrollment {
 		private readonly sessions: SessionLifecycle,
 	) {}
 
-	async enable(
-		clientKey: string,
-	): Promise<SessionResult & { syncCode: string }> {
+	async enable(clientKey: string) {
 		this.checkRateLimit(`enable:${clientKey}`, 5);
-		const now = new Date();
+		const { data, credentials } = newSession();
+		const syncCode = randomToken();
 		const workspace = await this.prisma.user.create({
 			data: {
 				username: `workspace_${randomBytes(18).toString("hex")}`,
-				password: await bcrypt.hash(randomBytes(32).toString("base64url"), 12),
+				sessions: { create: data },
+				syncCodes: { create: { codeHash: tokenHash(syncCode) } },
 			},
+			select: { id: true },
 		});
-		const session = await this.sessions.create(workspace.id, now);
-		const syncCode = await this.createSyncCode(workspace.id, now);
-		return { ...session, syncCode: syncCode.value };
+		return { ...credentials, workspaceId: workspace.id, syncCode };
 	}
 
-	async pair(
-		clientKey: string,
-		code: string | undefined,
-	): Promise<SessionResult> {
-		this.checkRateLimit(`pair:${clientKey}`, MAX_PAIR_ATTEMPTS);
-		if (!code || code.length > 200)
+	async pair(clientKey: string, code: unknown) {
+		this.checkRateLimit(`pair:${clientKey}`, 10);
+		if (typeof code !== "string" || !code || code.length > 200)
 			throw new UnauthorizedException("Unable to pair workspace");
 		const syncCode = await this.prisma.syncCode.findUnique({
-			where: { codeHash: this.hash(code) },
+			where: { codeHash: tokenHash(code) },
+			select: { userId: true },
 		});
 		if (!syncCode) throw new UnauthorizedException("Unable to pair workspace");
 		return this.sessions.create(syncCode.userId);
 	}
 
 	async rotateCode(user: SessionUser) {
-		const syncCode = await this.createSyncCode(user.sub, new Date());
-		return { syncCode: syncCode.value };
-	}
-
-	private async createSyncCode(userId: number, now: Date) {
-		const value = randomBytes(32).toString("base64url");
+		const syncCode = randomToken();
+		const codeHash = tokenHash(syncCode);
 		await this.prisma.syncCode.upsert({
-			where: { userId },
-			create: { userId, codeHash: this.hash(value) },
-			update: { codeHash: this.hash(value), createdAt: now },
+			where: { userId: user.sub },
+			create: { userId: user.sub, codeHash },
+			update: { codeHash, createdAt: new Date() },
+			select: { id: true },
 		});
-		return { value };
+		return { syncCode };
 	}
 
 	private checkRateLimit(key: string, limit: number) {
 		const now = Date.now();
-		const current = this.rateLimits.get(key);
-		if (!current || current.resetAt <= now) {
-			this.rateLimits.set(key, {
-				count: 1,
-				resetAt: now + RATE_LIMIT_WINDOW_MS,
-			});
-			return;
+		// Fixed windows expire in insertion order.
+		for (const [oldKey, entry] of this.rateLimits) {
+			if (entry.resetAt > now) break;
+			this.rateLimits.delete(oldKey);
 		}
-		if (current.count >= limit)
+		const current = this.rateLimits.get(key);
+		if (current && current.count >= limit)
 			throw new HttpException(
 				"Too many attempts",
 				HttpStatus.TOO_MANY_REQUESTS,
 			);
-		current.count += 1;
-	}
-
-	private hash(value: string) {
-		return createHash("sha256").update(value).digest("hex");
+		if (current) {
+			current.count += 1;
+			return;
+		}
+		// Bound memory without locking out new clients.
+		if (this.rateLimits.size >= MAX_TRACKED_KEYS) {
+			const [oldest] = this.rateLimits.keys();
+			this.rateLimits.delete(oldest);
+		}
+		this.rateLimits.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
 	}
 }

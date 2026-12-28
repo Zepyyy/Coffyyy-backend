@@ -8,6 +8,9 @@ info:
 http:
   method: POST
   url: "{{baseUrl}}/auth/sync/code/rotate"
+  headers:
+    - name: X-CSRF-Token
+      value: "{{CSRF-TOKEN}}"
   auth: inherit
 
 settings:
@@ -18,14 +21,17 @@ settings:
   forwardAuthorizationHeader: false
 
 examples:
-  - name: 200 Response
+  - name: 201 Response
     description: New sync code generated
     request:
       url: "{{baseUrl}}/auth/sync/code/rotate"
+      headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       method: POST
     response:
-      status: 200
-      statusText: OK
+      status: 201
+      statusText: Created
       headers:
         - name: Content-Type
           value: application/json
@@ -39,6 +45,9 @@ examples:
     description: Unauthorized - no valid session
     request:
       url: "{{baseUrl}}/auth/sync/code/rotate"
+      headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       method: POST
     response:
       status: 401
@@ -51,7 +60,7 @@ examples:
         data: |-
           {
             "statusCode": 401,
-            "message": "Unauthorized",
+            "message": "Session required",
             "error": "Unauthorized"
           }
 

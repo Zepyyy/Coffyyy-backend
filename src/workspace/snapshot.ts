@@ -60,7 +60,29 @@ export function methodFromMachineType(type: unknown): BrewMethod {
 const isRow = (value: unknown): value is Row =>
 	!!value && typeof value === "object" && !Array.isArray(value);
 
-const rows = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+// Validated JSON has no cycles or non-JSON object types. Compare numbers
+// as JSON does (-0 equals 0), independent of prototypes and object key order.
+function equalJson(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (Array.isArray(a))
+		return (
+			Array.isArray(b) &&
+			a.length === b.length &&
+			a.every((entry, i) => equalJson(entry, b[i]))
+		);
+	if (!isRow(a) || !isRow(b)) return false;
+	const keys = Object.keys(a);
+	return (
+		keys.length === Object.keys(b).length &&
+		keys.every((key) => equalJson(a[key], b[key]))
+	);
+}
+
+// Malformed entries pass through so validation reports them.
+const mapRows = (value: unknown, upgrade: (row: Row) => Row): unknown[] =>
+	Array.isArray(value)
+		? value.map((row: unknown) => (isRow(row) ? upgrade(row) : row))
+		: [];
 
 // Pure upgrade to the current schema. v2 -> v3 only adds optional recipe
 // `pours`, so it just bumps the version. Anything else is returned untouched.
@@ -68,26 +90,48 @@ export function upgradeSnapshot(value: unknown): unknown {
 	if (isRow(value) && value.schemaVersion === 2)
 		return { ...value, schemaVersion: SNAPSHOT_SCHEMA_VERSION };
 	if (!isRow(value) || value.schemaVersion !== 1) return value;
+	// Early v1 only required IDs. Fill unset fields without replacing supplied
+	// values. A brew without a usable date cannot be reconstructed safely.
+	const beans = mapRows(value.beans, (bean) => ({
+		name: "",
+		rating: 0,
+		roastLevel: 0,
+		origin: [],
+		process: [],
+		variety: [],
+		brand: "",
+		flavors: [],
+		status: "",
+		dominantNote: "",
+		botanic: "",
+		designation: "",
+		finished: false,
+		...bean,
+	}));
 	const methods = new Map<unknown, BrewMethod>();
-	const machines = rows(value.machines).map((machine) => {
-		if (!isRow(machine)) return machine;
-		const { type, ...rest } = machine;
+	const machines = mapRows(value.machines, ({ type, ...machine }) => {
 		const method = methodFromMachineType(type);
 		methods.set(machine.localId, method);
-		return { ...rest, method };
-	});
-	const brews = rows(value.brews).map((brew) => {
-		if (!isRow(brew)) return brew;
-		const { espressoWeight, ...rest } = brew;
 		return {
-			...rest,
-			method: methods.get(brew.machineLocalId) ?? "espresso",
-			brewWeight: espressoWeight,
+			name: "",
+			brand: "",
+			purchaseDate: "",
+			model: "",
+			grindRange: "",
+			capacity: "",
+			...machine,
+			method,
 		};
 	});
+	const brews = mapRows(value.brews, ({ espressoWeight, ...brew }) => ({
+		...brew,
+		method: methods.get(brew.machineLocalId) ?? "espresso",
+		brewWeight: espressoWeight,
+	}));
 	return {
 		...value,
 		schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+		beans,
 		machines,
 		brews,
 		recipes: [],
@@ -98,15 +142,21 @@ const validateSchema = new Ajv({
 	removeAdditional: true,
 }).compile<Snapshot>(snapshotJsonSchema);
 
-const ENTITIES: Record<string, string> = {
-	beans: "bean",
-	machines: "machine",
-	brews: "brew",
-	recipes: "recipe",
-};
-
 // v2 clients don't know recipe pours and would drop them on push.
 const OUTDATED_SCHEMA_VERSIONS: unknown[] = [1, 2];
+
+const COLLECTIONS = ["beans", "machines", "brews", "recipes"] as const;
+
+// JSONB cannot hold NUL or lone surrogates; PostgreSQL would fail the save.
+function assertStorable(row: Row, at: string) {
+	for (const [field, value] of Object.entries(row))
+		for (const text of Array.isArray(value) ? value : [value])
+			if (
+				typeof text === "string" &&
+				(text.includes("\0") || /\p{Surrogate}/u.test(text))
+			)
+				throw new SnapshotValidationError(`Invalid ${field} in ${at}`);
+}
 
 type Pour = { atSeconds: number; fraction: number };
 
@@ -140,116 +190,122 @@ export class SnapshotDocument {
 	validate(value: unknown): Snapshot {
 		if (isRow(value) && OUTDATED_SCHEMA_VERSIONS.includes(value.schemaVersion))
 			throw new SnapshotOutdatedError(value.schemaVersion as number);
+		const snapshot = this.check(value);
+		// Rules older saves never had to meet. Enforcing them on stored data
+		// would make it unreadable.
+		for (const [index, recipe] of snapshot.recipes.entries()) {
+			if (!String(recipe.name).trim())
+				throw new SnapshotValidationError(`Invalid name in recipes[${index}]`);
+			if (Number.isNaN(Date.parse(String(recipe.createdAt))))
+				throw new SnapshotValidationError(
+					`Invalid createdAt in recipes[${index}]`,
+				);
+		}
+		for (const key of COLLECTIONS)
+			for (const [index, row] of snapshot[key].entries())
+				assertStorable(row, `${key}[${index}]`);
+		return snapshot;
+	}
+
+	fromStored(value: unknown): Snapshot {
+		if (value === null) return emptySnapshot();
+		return this.check(upgradeSnapshot(value));
+	}
+
+	private check(value: unknown): Snapshot {
 		const snapshot = structuredClone(value);
 		if (!validateSchema(snapshot))
 			throw new SnapshotValidationError(
 				this.schemaErrorMessage(validateSchema.errors?.[0]),
 			);
-		const beanIds = this.uniqueIds(snapshot.beans, "bean");
-		const machineIds = this.uniqueIds(snapshot.machines, "machine");
-		this.uniqueIds(snapshot.recipes, "recipe");
-		this.uniqueIds(snapshot.brews, "brew");
+		const beanIds = this.uniqueIds(snapshot, "beans");
+		const machineIds = this.uniqueIds(snapshot, "machines");
+		this.uniqueIds(snapshot, "recipes");
+		this.uniqueIds(snapshot, "brews");
 		const recipeMethods = new Map(
 			snapshot.recipes.map((recipe) => [
 				recipe.localId as string,
 				recipe.method,
 			]),
 		);
-		for (const recipe of snapshot.recipes) {
+		for (const [index, recipe] of snapshot.recipes.entries()) {
 			if (
 				recipe.beanLocalId !== undefined &&
 				!beanIds.has(recipe.beanLocalId as string)
 			)
-				throw new SnapshotValidationError("Invalid recipe relationship");
+				throw new SnapshotValidationError(
+					`Invalid recipe relationship in recipes[${index}]`,
+				);
 			if (
 				recipe.pours !== undefined &&
 				!validPourSchedule(recipe.pours as Pour[], recipe.method)
 			)
-				throw new SnapshotValidationError("Invalid pour schedule");
+				throw new SnapshotValidationError(
+					`Invalid pour schedule in recipes[${index}]`,
+				);
 		}
-		for (const brew of snapshot.brews) {
+		for (const [index, brew] of snapshot.brews.entries()) {
 			if (Number.isNaN(Date.parse(String(brew.date))))
-				throw new SnapshotValidationError("Invalid brew date");
+				throw new SnapshotValidationError(
+					`Invalid brew date in brews[${index}]`,
+				);
 			for (const [field, ids] of [
 				["beanLocalId", beanIds],
 				["machineLocalId", machineIds],
 				["recipeLocalId", recipeMethods],
 			] as const)
 				if (brew[field] !== undefined && !ids.has(brew[field] as string))
-					throw new SnapshotValidationError("Invalid brew relationship");
+					throw new SnapshotValidationError(
+						`Invalid brew relationship in brews[${index}]`,
+					);
 			if (
 				brew.recipeLocalId !== undefined &&
 				recipeMethods.get(brew.recipeLocalId as string) !== brew.method
 			)
-				throw new SnapshotValidationError("Brew method differs from recipe");
+				throw new SnapshotValidationError(
+					`Brew method differs from recipe in brews[${index}]`,
+				);
 		}
 		return snapshot;
 	}
 
-	// Stored snapshots may predate the current schema; upgrade them in memory
-	// (persisted on the next PUT) so reads always return the current schema.
-	fromStored(value: unknown): Snapshot {
-		return value && typeof value === "object"
-			? this.validate(upgradeSnapshot(value))
-			: emptySnapshot();
-	}
-
+	// Only top-level collections are unordered. Pours and other nested
+	// arrays stay ordered, while object key order is irrelevant to JSONB.
 	equivalent(left: Snapshot, right: Snapshot) {
-		return (
-			JSON.stringify(this.canonicalize(this.canonicalSnapshot(left))) ===
-			JSON.stringify(this.canonicalize(this.canonicalSnapshot(right)))
-		);
-	}
-
-	private canonicalize(value: unknown): unknown {
-		if (Array.isArray(value))
-			return value.map((item) => this.canonicalize(item));
-		if (!value || typeof value !== "object") return value;
-		return Object.fromEntries(
-			Object.entries(value)
-				.sort(([left], [right]) => left.localeCompare(right))
-				.map(([key, entry]) => [key, this.canonicalize(entry)]),
-		);
-	}
-
-	private canonicalSnapshot(snapshot: Snapshot) {
-		return {
-			...snapshot,
-			beans: [...snapshot.beans].sort((left, right) =>
-				this.compareLocalIds(left, right),
-			),
-			machines: [...snapshot.machines].sort((left, right) =>
-				this.compareLocalIds(left, right),
-			),
-			brews: [...snapshot.brews].sort((left, right) =>
-				this.compareLocalIds(left, right),
-			),
-			recipes: [...snapshot.recipes].sort((left, right) =>
-				this.compareLocalIds(left, right),
-			),
-		};
-	}
-
-	private compareLocalIds(left: Row, right: Row) {
-		return String(left.localId).localeCompare(String(right.localId));
+		if (left.schemaVersion !== right.schemaVersion) return false;
+		for (const key of COLLECTIONS) {
+			if (left[key].length !== right[key].length) return false;
+			const byId = new Map(left[key].map((row) => [row.localId, row]));
+			for (const row of right[key]) {
+				if (!equalJson(byId.get(row.localId), row)) return false;
+			}
+		}
+		return true;
 	}
 
 	private schemaErrorMessage(error: ErrorObject | undefined) {
 		const path = error?.instancePath.split("/").slice(1) ?? [];
 		if (path[0] === "schemaVersion")
 			return `Unsupported snapshot schema (expected ${SNAPSHOT_SCHEMA_VERSION})`;
-		if (path.length < 2) return "Invalid workspace snapshot";
-		if (path.length > 2) return `Invalid ${path[2]}`;
+		const [collection, index, field] = path;
+		if (index === undefined) return "Invalid workspace snapshot";
 		const missing = error?.params.missingProperty as string | undefined;
-		return missing ? `Invalid ${missing}` : `Invalid ${ENTITIES[path[0]]}`;
+		return `Invalid ${field ?? missing ?? "row"} in ${collection}[${index}]`;
 	}
 
-	private uniqueIds(entities: Row[], entity: string) {
-		const ids = entities.map((row) => row.localId as string);
-		if (ids.some((id) => !id) || new Set(ids).size !== ids.length)
-			throw new SnapshotValidationError(
-				`Duplicate or missing ${entity} local ID`,
-			);
-		return new Set(ids);
+	private uniqueIds(
+		snapshot: Snapshot,
+		collection: (typeof COLLECTIONS)[number],
+	) {
+		const ids = new Set<string>();
+		for (const [index, row] of snapshot[collection].entries()) {
+			const id = row.localId as string;
+			if (!id || ids.has(id))
+				throw new SnapshotValidationError(
+					`Duplicate or missing localId in ${collection}[${index}]`,
+				);
+			ids.add(id);
+		}
+		return ids;
 	}
 }

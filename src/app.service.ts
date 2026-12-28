@@ -8,7 +8,6 @@ export interface HealthStatus {
 	checks: {
 		database: {
 			status: "up" | "down";
-			message?: string;
 		};
 	};
 }
@@ -16,10 +15,6 @@ export interface HealthStatus {
 @Injectable()
 export class AppService {
 	constructor(private readonly prisma: PrismaService) {}
-
-	getHello(): string {
-		return "Hello World!";
-	}
 
 	async getHealth(): Promise<HealthStatus> {
 		const dbCheck = await this.checkDatabase();
@@ -35,19 +30,12 @@ export class AppService {
 		};
 	}
 
-	private async checkDatabase(): Promise<{
-		status: "up" | "down";
-		message?: string;
-	}> {
+	private async checkDatabase(): Promise<HealthStatus["checks"]["database"]> {
 		try {
 			await this.prisma.$queryRaw`SELECT 1`;
 			return { status: "up" };
-		} catch (error) {
-			return {
-				status: "down",
-				message:
-					error instanceof Error ? error.message : "Unknown database error",
-			};
+		} catch {
+			return { status: "down" };
 		}
 	}
 }
