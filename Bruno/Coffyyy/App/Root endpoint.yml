@@ -33,4 +33,4 @@ examples:
         type: text
         data: Hello World!
 
-docs: Legacy root endpoint that returns a simple message
+docs: Returns a greeting for the authenticated session.

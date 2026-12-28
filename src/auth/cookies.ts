@@ -29,28 +29,34 @@ function cookieOptions(maxAgeSeconds: number, httpOnly: boolean): string {
 		.join("; ");
 }
 
+// The server enforces idle expiry, so cookies last until the absolute deadline.
+// Set the session cookie only on enable and pair: renewing it on other responses
+// lets a late one switch the browser back to a previous workspace.
 export function setSessionCookies(
 	response: Response,
-	sessionToken: string,
-	csrfToken: string,
-	maxAgeSeconds: number,
+	{
+		sessionToken,
+		csrfToken,
+		absoluteExpiresAt,
+	}: {
+		sessionToken?: string;
+		csrfToken: string;
+		absoluteExpiresAt: Date;
+	},
 ) {
-	// Session stays unreadable to JavaScript; CSRF cookie is readable for request headers.
-	response.setHeader("Set-Cookie", [
-		`${SESSION_COOKIE}=${encodeURIComponent(sessionToken)}; ${cookieOptions(maxAgeSeconds, true)}`,
-		`${CSRF_COOKIE}=${encodeURIComponent(csrfToken)}; ${cookieOptions(maxAgeSeconds, false)}`,
-	]);
-}
-
-export function setCsrfCookie(
-	response: Response,
-	csrfToken: string,
-	maxAgeSeconds: number,
-) {
-	response.setHeader(
-		"Set-Cookie",
-		`${CSRF_COOKIE}=${encodeURIComponent(csrfToken)}; ${cookieOptions(maxAgeSeconds, false)}`,
+	const seconds = Math.max(
+		0,
+		Math.ceil((absoluteExpiresAt.getTime() - Date.now()) / 1000),
 	);
+	const cookies: string[] = [];
+	if (sessionToken)
+		cookies.push(
+			`${SESSION_COOKIE}=${encodeURIComponent(sessionToken)}; ${cookieOptions(seconds, true)}`,
+		);
+	cookies.push(
+		`${CSRF_COOKIE}=${encodeURIComponent(csrfToken)}; ${cookieOptions(seconds, false)}`,
+	);
+	response.setHeader("Set-Cookie", cookies);
 }
 
 export function clearSessionCookies(response: Response) {
@@ -68,7 +74,11 @@ export function getCookie(
 		const separator = part.indexOf("=");
 		if (separator < 0) continue;
 		if (part.slice(0, separator).trim() !== name) continue;
-		return decodeURIComponent(part.slice(separator + 1).trim());
+		try {
+			return decodeURIComponent(part.slice(separator + 1).trim());
+		} catch {
+			return undefined;
+		}
 	}
 	return undefined;
 }

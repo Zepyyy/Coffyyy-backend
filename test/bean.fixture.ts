@@ -1,0 +1,16 @@
+export const bean = {
+	localId: "bean-1",
+	name: "Ethiopia",
+	rating: 0,
+	roastLevel: 3,
+	origin: [],
+	process: [],
+	variety: [],
+	brand: "",
+	flavors: [],
+	status: "New",
+	dominantNote: "Fruity",
+	botanic: "Arabica",
+	designation: "Pure Origin",
+	finished: false,
+};

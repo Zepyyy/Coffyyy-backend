@@ -10,6 +10,12 @@ http:
   url: "{{baseUrl}}/auth/sync/csrf"
   auth: inherit
 
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        if (res.body?.csrfToken) bru.setVar("CSRF-TOKEN", res.body.csrfToken);
+
 settings:
   encodeUrl: true
   timeout: 0
@@ -37,4 +43,4 @@ examples:
             "csrfToken": "abc123def456"
           }
 
-docs: Returns a new CSRF token and sets the CSRF cookie. This endpoint is public and can be used to bootstrap the authentication flow.
+docs: Run before creating or pairing a workspace. Keep the cookie jar enabled. CSRF, enable and pair responses set the runtime CSRF-TOKEN variable.

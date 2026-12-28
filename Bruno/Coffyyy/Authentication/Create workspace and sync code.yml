@@ -8,10 +8,19 @@ info:
 http:
   method: POST
   url: "{{baseUrl}}/auth/sync/enable"
+  headers:
+    - name: X-CSRF-Token
+      value: "{{CSRF-TOKEN}}"
   body:
     type: json
     data: "{}"
   auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        if (res.body?.csrfToken) bru.setVar("CSRF-TOKEN", res.body.csrfToken);
 
 settings:
   encodeUrl: true
@@ -25,6 +34,9 @@ examples:
     description: Workspace and session created
     request:
       url: "{{baseUrl}}/auth/sync/enable"
+      headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       method: POST
       body:
         type: json
@@ -47,6 +59,9 @@ examples:
     description: Forbidden - invalid or missing CSRF token
     request:
       url: "{{baseUrl}}/auth/sync/enable"
+      headers:
+        - name: X-CSRF-Token
+          value: "{{CSRF-TOKEN}}"
       method: POST
       body:
         type: json
@@ -62,8 +77,8 @@ examples:
         data: |-
           {
             "statusCode": 403,
-            "message": "Invalid CSRF token",
+            "message": "CSRF validation failed",
             "error": "Forbidden"
           }
 
-docs: Creates a new workspace, session, and generates a permanent reusable sync code. This is the first step for new users to create their workspace.
+docs: Creates a new workspace. Save the returned sync code securely. Use Pair to reconnect a workspace instead of creating another.

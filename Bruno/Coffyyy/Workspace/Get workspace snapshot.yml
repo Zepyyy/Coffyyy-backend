@@ -34,7 +34,7 @@ examples:
         data: |-
           {
             "snapshot": {
-              "schemaVersion": 2,
+              "schemaVersion": 3,
               "beans": [],
               "machines": [],
               "brews": [],
@@ -58,17 +58,17 @@ examples:
         data: |-
           {
             "statusCode": 401,
-            "message": "Unauthorized",
+            "message": "Session required",
             "error": "Unauthorized"
           }
-  - name: 404 Response
+  - name: 400 Response
     description: Workspace not found
     request:
       url: "{{baseUrl}}/workspace/snapshot"
       method: GET
     response:
-      status: 404
-      statusText: Not Found
+      status: 400
+      statusText: Bad Request
       headers:
         - name: Content-Type
           value: application/json
@@ -77,8 +77,8 @@ examples:
         data: |-
           {
             "statusCode": 400,
-            "message": "Bad Request",
+            "message": "Workspace not found",
             "error": "Bad Request"
           }
 
-docs: Returns the current workspace snapshot containing beans, machines, brews, and recipes. Stored older-schema snapshots are upgraded to the current schema on read. The snapshot includes version information for optimistic concurrency control.
+docs: Read the latest version before replacing a workspace. Set If-None-Match to a previous ETag for a conditional read. A matching snapshot returns 304.

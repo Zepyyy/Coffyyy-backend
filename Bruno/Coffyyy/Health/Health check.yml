@@ -38,8 +38,7 @@ examples:
             "version": "0.2.0",
             "checks": {
               "database": {
-                "status": "up",
-                "message": null
+                "status": "up"
               }
             }
           }

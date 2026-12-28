@@ -33,9 +33,10 @@ examples:
         type: json
         data: |-
           {
-            "sub": 1,
-            "sessionId": "session-uuid-string",
-            "workspaceId": 1
+            "authenticated": true,
+            "workspaceId": 1,
+            "expiresAt": "2027-01-31T00:00:00.000Z",
+            "absoluteExpiresAt": "2027-04-01T00:00:00.000Z"
           }
   - name: 401 Response
     description: Unauthorized - no valid session
@@ -53,7 +54,7 @@ examples:
         data: |-
           {
             "statusCode": 401,
-            "message": "Unauthorized",
+            "message": "Session required",
             "error": "Unauthorized"
           }
 

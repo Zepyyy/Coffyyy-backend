@@ -1,31 +1,65 @@
-import { ForbiddenException } from "@nestjs/common";
-import { PrismaService } from "../prisma/prisma.service";
+import { createHash } from "node:crypto";
+import {
+	ForbiddenException,
+	ServiceUnavailableException,
+	UnauthorizedException,
+} from "@nestjs/common";
 import { RequestProtection } from "./request-protection";
-import { SessionLifecycle } from "./session-lifecycle";
+import type { SessionLifecycle } from "./session-lifecycle";
 
-/* eslint-disable @typescript-eslint/no-unsafe-assignment */
 describe("RequestProtection", () => {
-	const prisma = { session: { update: jest.fn(), findUnique: jest.fn() } };
-	const sessions = { validate: jest.fn() };
-	const protection = new RequestProtection(
-		prisma as unknown as PrismaService,
-		sessions as unknown as SessionLifecycle,
-	);
+	const validate = jest.fn();
+	const protection = new RequestProtection({
+		validate,
+	} as unknown as SessionLifecycle);
 
-	it("rejects a public CSRF cookie/header mismatch", () => {
-		expect(() => protection.assertPublic("coffyyy_csrf=one", "two")).toThrow(
-			new ForbiddenException("CSRF validation failed"),
+	beforeEach(() => validate.mockReset());
+
+	it("requires the same token in the header, cookie and persisted digest", () => {
+		const cookie = "coffyyy_csrf=one";
+		const digest = createHash("sha256").update("one").digest("hex");
+		expect(() =>
+			protection.assertMutation(cookie, "one", digest),
+		).not.toThrow();
+		for (const bad of ["one", "0".repeat(64)])
+			expect(() => protection.assertMutation(cookie, "one", bad)).toThrow(
+				ForbiddenException,
+			);
+		expect(() => protection.assertMutation(cookie, "two", digest)).toThrow(
+			ForbiddenException,
+		);
+		expect(() => protection.assertPublic(undefined, undefined)).toThrow(
+			ForbiddenException,
 		);
 	});
 
-	it("refreshes a session CSRF token", async () => {
-		sessions.validate.mockResolvedValue({ sub: 7, sessionId: "session-id" });
+	it("returns the same CSRF token for overlapping refreshes", async () => {
+		validate.mockResolvedValue({ absoluteExpiresAt: new Date() });
+		const refresh = () => protection.refreshCsrf("coffyyy_session=token");
+		const [a, b] = await Promise.all([refresh(), refresh()]);
+		expect(a.csrfToken).toMatch(/^[a-zA-Z0-9_-]{43}$/);
+		expect(b.csrfToken).toBe(a.csrfToken);
+		expect(validate).toHaveBeenCalledWith("token", a.csrfToken);
+		// Renewing it here could undo a pairing made in another tab.
+		expect(a).not.toHaveProperty("sessionToken");
+		const other = await protection.refreshCsrf("coffyyy_session=other");
+		expect(other.csrfToken).not.toBe(a.csrfToken);
+	});
+
+	it("treats a malformed session cookie as absent", async () => {
+		const result = await protection.refreshCsrf("coffyyy_session=%");
+		expect(result.csrfToken).toHaveLength(43);
+		expect(validate).not.toHaveBeenCalled();
+	});
+
+	it("bootstraps after expiry but propagates a service outage", async () => {
+		validate
+			.mockRejectedValueOnce(new UnauthorizedException())
+			.mockRejectedValueOnce(new ServiceUnavailableException());
+		const expired = await protection.refreshCsrf("coffyyy_session=expired");
+		expect(expired.csrfToken).toHaveLength(43);
 		await expect(
-			protection.refreshCsrf("coffyyy_session=token"),
-		).resolves.toEqual(expect.any(String));
-		expect(prisma.session.update).toHaveBeenCalledWith({
-			where: { id: "session-id" },
-			data: { csrfTokenHash: expect.any(String) },
-		});
+			protection.refreshCsrf("coffyyy_session=live"),
+		).rejects.toBeInstanceOf(ServiceUnavailableException);
 	});
 });

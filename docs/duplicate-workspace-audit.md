@@ -12,11 +12,16 @@ SELECT
   u.id,
   u."createdAt",
   u."snapshotVersion",
-  COUNT(s.id) FILTER (WHERE s."revokedAt" IS NULL) AS active_sessions,
+  COUNT(s.id) FILTER (
+    WHERE s."revokedAt" IS NULL
+      AND s."expiresAt" > (statement_timestamp() AT TIME ZONE 'UTC')
+      AND s."absoluteExpiresAt" > (statement_timestamp() AT TIME ZONE 'UTC')
+  ) AS active_sessions,
   (u.snapshot IS NOT NULL) AS has_snapshot,
   jsonb_array_length(COALESCE(u.snapshot -> 'beans', '[]')) AS beans,
   jsonb_array_length(COALESCE(u.snapshot -> 'machines', '[]')) AS machines,
-  jsonb_array_length(COALESCE(u.snapshot -> 'brews', '[]')) AS brews
+  jsonb_array_length(COALESCE(u.snapshot -> 'brews', '[]')) AS brews,
+  jsonb_array_length(COALESCE(u.snapshot -> 'recipes', '[]')) AS recipes
 FROM "User" u
 LEFT JOIN "Session" s ON s."userId" = u.id
 WHERE u.id = ANY($1::int[])

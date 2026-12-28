@@ -1,28 +1,13 @@
 import { BadRequestException, ConflictException } from "@nestjs/common";
+import { bean } from "../../test/bean.fixture";
+import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { WorkspaceService } from "./workspace.service";
 
 describe("WorkspaceService", () => {
 	const snapshot = {
 		schemaVersion: 3 as const,
-		beans: [
-			{
-				localId: "bean-1",
-				name: "Ethiopia",
-				rating: 0,
-				roastLevel: 3,
-				origin: [],
-				process: [],
-				variety: [],
-				brand: "",
-				flavors: [],
-				status: "New",
-				dominantNote: "Fruity",
-				botanic: "Arabica",
-				designation: "Pure Origin",
-				finished: false,
-			},
-		],
+		beans: [bean],
 		machines: [
 			{
 				localId: "machine-1",
@@ -86,30 +71,25 @@ describe("WorkspaceService", () => {
 			},
 		],
 	};
-	let service: WorkspaceService;
-	let tx: { user: { findUnique: jest.Mock; updateMany: jest.Mock } };
-	let prisma: { user: { findUnique: jest.Mock }; $transaction: jest.Mock };
-
-	beforeEach(() => {
-		tx = {
-			user: {
-				findUnique: jest.fn(),
-				updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-			},
-		};
-		prisma = {
-			user: { findUnique: jest.fn() },
-			$transaction: jest.fn((callback) => callback(tx)),
-		};
-		service = new WorkspaceService(prisma as unknown as PrismaService);
+	const update = jest.fn();
+	const query = jest.fn();
+	const service = new WorkspaceService({
+		user: { update },
+		$queryRaw: query,
+	} as unknown as PrismaService);
+	const miss = new Prisma.PrismaClientKnownRequestError("No matching row", {
+		code: "P2025",
+		clientVersion: "test",
 	});
 
-	it("returns an empty snapshot for a new workspace", async () => {
-		prisma.user.findUnique.mockResolvedValue({
-			snapshot: null,
-			snapshotVersion: 0,
-		});
-		expect(await service.getSnapshot(7)).toEqual({
+	beforeEach(() => {
+		update.mockReset();
+		query.mockReset();
+	});
+
+	it("loads a new workspace for the authenticated owner", async () => {
+		query.mockResolvedValue([{ snapshot: null, snapshotVersion: 0 }]);
+		expect(await service.getSnapshot(42)).toEqual({
 			snapshot: {
 				schemaVersion: 3,
 				beans: [],
@@ -119,136 +99,191 @@ describe("WorkspaceService", () => {
 			},
 			version: 0,
 		});
+		expect(query).toHaveBeenCalledWith(expect.anything(), null, 42);
 	});
 
-	it("replaces a snapshot atomically and increments its version", async () => {
-		tx.user.findUnique.mockResolvedValue({
-			snapshot: null,
-			snapshotVersion: 0,
-		});
-		tx.user.findUnique
-			.mockResolvedValueOnce({ snapshot: null, snapshotVersion: 0 })
-			.mockResolvedValueOnce({ snapshot, snapshotVersion: 1 });
-		expect(await service.putSnapshot(7, snapshot, "0")).toEqual({
+	it("skips decoding a matching version and returns a changed snapshot in one trip", async () => {
+		query.mockResolvedValueOnce([{ snapshot: null, snapshotVersion: 9 }]);
+		expect(await service.getSnapshot(7, 9)).toBeNull();
+		expect(query).toHaveBeenCalledWith(expect.anything(), 9, 7);
+		query.mockResolvedValueOnce([{ snapshot, snapshotVersion: 10 }]);
+		expect(await service.getSnapshot(7, 9)).toEqual({ snapshot, version: 10 });
+		expect(query).toHaveBeenCalledTimes(2);
+	});
+
+	it("atomically writes only validated fields and returns persisted data without a read", async () => {
+		update.mockResolvedValue({ snapshot, snapshotVersion: 1 });
+		const input = {
+			...snapshot,
+			transient: true,
+			beans: [{ ...bean, debug: true }],
+		};
+		await expect(service.putSnapshot(7, input, "0")).resolves.toEqual({
 			snapshot,
 			version: 1,
 		});
-		expect(tx.user.updateMany).toHaveBeenCalledWith({
+		expect(update).toHaveBeenCalledWith({
 			where: { id: 7, snapshotVersion: 0 },
-			data: { snapshot: expect.anything(), snapshotVersion: { increment: 1 } },
+			data: { snapshot, snapshotVersion: { increment: 1 } },
+			select: { snapshot: true, snapshotVersion: true },
 		});
+		expect(query).not.toHaveBeenCalled();
 	});
 
-	it("rejects stale replacement unless it is an idempotent retry", async () => {
-		tx.user.findUnique.mockResolvedValue({
-			snapshot: {
-				...snapshot,
-				beans: [{ ...snapshot.beans[0], localId: "bean-2" }],
-				brews: [{ ...snapshot.brews[0], beanLocalId: "bean-2" }],
-			},
-			snapshotVersion: 2,
-		});
-		tx.user.updateMany.mockResolvedValue({ count: 0 });
-		await expect(service.putSnapshot(7, snapshot, "1")).rejects.toBeInstanceOf(
-			ConflictException,
+	it.each([
+		undefined,
+		"",
+		" ",
+		"0x1",
+		"1e2",
+		"+2",
+		"-1",
+		"1.5",
+		"2147483647",
+		"9007199254740993",
+	])(
+		"rejects invalid or nonincrementable version %p before database access",
+		async (version) => {
+			await expect(service.putSnapshot(7, snapshot, version)).rejects.toThrow(
+				BadRequestException,
+			);
+			expect(update).not.toHaveBeenCalled();
+			expect(query).not.toHaveBeenCalled();
+		},
+	);
+
+	it("does not mistake database failures for conditional misses", async () => {
+		const failure = new Error("offline");
+		update.mockRejectedValue(failure);
+		await expect(service.putSnapshot(7, snapshot, "0")).rejects.toBe(failure);
+		expect(query).not.toHaveBeenCalled();
+	});
+
+	it("distinguishes a missing owner from a stale document", async () => {
+		update.mockRejectedValue(miss);
+		query.mockResolvedValue([]);
+		await expect(service.putSnapshot(7, snapshot, "1")).rejects.toEqual(
+			new BadRequestException("Workspace not found"),
 		);
 	});
 
-	it("accepts an equivalent retry with reordered entities", async () => {
-		const reordered = {
-			...snapshot,
-			beans: [...snapshot.beans].reverse(),
-			machines: [...snapshot.machines].reverse(),
-			brews: [...snapshot.brews].reverse(),
-		};
-		tx.user.findUnique.mockResolvedValue({
-			snapshot: reordered,
-			snapshotVersion: 2,
-		});
-		tx.user.updateMany.mockResolvedValue({ count: 0 });
-		await expect(service.putSnapshot(7, snapshot, "1")).resolves.toEqual({
-			snapshot: reordered,
-			version: 2,
-		});
+	it("rejects a stale replacement with a changed row", async () => {
+		update.mockRejectedValue(miss);
+		query.mockResolvedValue([
+			{
+				snapshot: { ...snapshot, beans: [{ ...bean, rating: 1 }] },
+				snapshotVersion: 2,
+			},
+		]);
+		await expect(service.putSnapshot(7, snapshot, "1")).rejects.toEqual(
+			new ConflictException("Cloud snapshot changed"),
+		);
 	});
 
-	it("accepts an equivalent retry with reordered object keys", async () => {
-		const reordered = {
+	it("returns the stored ordering on an equivalent retry with reordered rows and keys", async () => {
+		const recipe = {
+			name: "Espresso",
+			method: "espresso",
+			beanWeight: 18,
+			brewWeight: 36,
+			createdAt: "2026-07-30T00:00:00.000Z",
+		};
+		const stored = {
 			...snapshot,
-			beans: [
-				Object.fromEntries(
-					Object.entries(snapshot.beans[0]).reverse(),
-				) as Record<string, unknown>,
+			beans: [bean, { ...bean, localId: "bean-2" }],
+			machines: [
+				...snapshot.machines,
+				{ ...snapshot.machines[0], localId: "machine-2" },
 			],
+			brews: ["é", "e\u0301"].map((localId) => ({
+				...snapshot.brews[0],
+				localId,
+			})),
+			recipes: ["recipe-1", "recipe-2"].map((localId) => ({
+				...recipe,
+				localId,
+			})),
 		};
-		tx.user.findUnique.mockResolvedValue({
-			snapshot: reordered,
-			snapshotVersion: 2,
-		});
-		tx.user.updateMany.mockResolvedValue({ count: 0 });
-		await expect(service.putSnapshot(7, snapshot, "1")).resolves.toEqual({
-			snapshot: reordered,
+		const retry = {
+			...stored,
+			beans: [...stored.beans]
+				.reverse()
+				.map((row) => Object.fromEntries(Object.entries(row).reverse())),
+			machines: [...stored.machines].reverse(),
+			brews: [...stored.brews].reverse(),
+			recipes: [...stored.recipes].reverse(),
+		};
+		update.mockRejectedValue(miss);
+		query.mockResolvedValue([{ snapshot: stored, snapshotVersion: 2 }]);
+		await expect(service.putSnapshot(7, retry, "1")).resolves.toEqual({
+			snapshot: stored,
 			version: 2,
 		});
+		expect(update).toHaveBeenCalledTimes(1);
+		expect(query).toHaveBeenCalledTimes(1);
 	});
 
-	it("maps Snapshot validation errors to bad requests before persistence", async () => {
+	it("maps validation errors to bad requests before persistence", async () => {
 		await expect(service.putSnapshot(7, {}, "0")).rejects.toEqual(
 			new BadRequestException("Invalid workspace snapshot"),
 		);
-		expect(prisma.$transaction).not.toHaveBeenCalled();
+		expect(update).not.toHaveBeenCalled();
 	});
 
 	it("reads a stored v1 snapshot as v3", async () => {
-		prisma.user.findUnique.mockResolvedValue({
-			snapshot: structuredClone(v1Snapshot),
-			snapshotVersion: 3,
+		query.mockResolvedValue([{ snapshot: v1Snapshot, snapshotVersion: 3 }]);
+		const result = await service.getSnapshot(7);
+		expect(result?.version).toBe(3);
+		expect(result?.snapshot.schemaVersion).toBe(3);
+		expect(result?.snapshot.recipes).toEqual([]);
+		expect(result?.snapshot.machines[0]).toMatchObject({ method: "moka" });
+		expect(result?.snapshot.machines[0]).not.toHaveProperty("type");
+		expect(result?.snapshot.brews[0]).toMatchObject({
+			method: "moka",
+			brewWeight: 36,
 		});
-		const { snapshot: read, version } = await service.getSnapshot(7);
-		expect(version).toBe(3);
-		expect(read.schemaVersion).toBe(3);
-		expect(read.recipes).toEqual([]);
-		expect(read.machines[0]).toMatchObject({ method: "moka" });
-		expect(read.machines[0]).not.toHaveProperty("type");
-		expect(read.brews[0]).toMatchObject({ method: "moka", brewWeight: 36 });
-		expect(read.brews[0]).not.toHaveProperty("espressoWeight");
+		expect(result?.snapshot.brews[0]).not.toHaveProperty("espressoWeight");
 	});
 
 	it("rejects a v1 PUT as an outdated client with 409", async () => {
-		await expect(
-			service.putSnapshot(7, structuredClone(v1Snapshot), "0"),
-		).rejects.toEqual(
+		await expect(service.putSnapshot(7, v1Snapshot, "0")).rejects.toEqual(
 			new ConflictException(
 				"Client outdated: snapshot schema 1 is no longer accepted",
 			),
 		);
-		expect(prisma.$transaction).not.toHaveBeenCalled();
+		expect(update).not.toHaveBeenCalled();
 	});
 
 	it("accepts a retry equivalent to the upgraded stored v1 snapshot", async () => {
-		tx.user.findUnique.mockResolvedValue({
-			snapshot: {
-				...v1Snapshot,
-				machines: [{ ...v1Snapshot.machines[0], type: "Espresso" }],
+		update.mockRejectedValue(miss);
+		query.mockResolvedValue([
+			{
+				snapshot: {
+					...v1Snapshot,
+					machines: [{ ...v1Snapshot.machines[0], type: "Espresso" }],
+				},
+				snapshotVersion: 2,
 			},
-			snapshotVersion: 2,
-		});
-		tx.user.updateMany.mockResolvedValue({ count: 0 });
+		]);
 		await expect(service.putSnapshot(7, snapshot, "1")).resolves.toEqual({
 			snapshot,
 			version: 2,
 		});
 	});
 
-	it("passes the authenticated workspace ID to reads", async () => {
-		prisma.user.findUnique.mockResolvedValue({
-			snapshot: null,
-			snapshotVersion: 0,
-		});
-		await service.getSnapshot(42);
-		expect(prisma.user.findUnique).toHaveBeenCalledWith({
-			where: { id: 42 },
-			select: { snapshot: true, snapshotVersion: true },
-		});
+	it("reports unrecoverable legacy data without returning an empty workspace", async () => {
+		query.mockResolvedValue([
+			{
+				snapshot: { ...v1Snapshot, brews: [{ localId: "brew-1" }] },
+				snapshotVersion: 2,
+			},
+		]);
+		const failure = new ConflictException("Stored snapshot needs repair");
+		await expect(service.getSnapshot(7)).rejects.toEqual(failure);
+		expect(update).not.toHaveBeenCalled();
+		update.mockRejectedValue(miss);
+		await expect(service.putSnapshot(7, snapshot, "1")).rejects.toEqual(
+			failure,
+		);
 	});
 });
