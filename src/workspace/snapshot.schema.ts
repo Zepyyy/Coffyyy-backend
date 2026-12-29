@@ -34,7 +34,7 @@ export const DESIGNATIONS = ["Pure Origin", "Blend", ""] as const;
 export const BREW_METHODS = ["espresso", "pour-over", "moka"] as const;
 export const RECIPE_METHODS = ["espresso", "pour-over"] as const;
 export const HEAT_LEVELS = ["low", "medium", "high"] as const;
-export const SNAPSHOT_SCHEMA_VERSION = 4;
+export const SNAPSHOT_SCHEMA_VERSION = 5;
 
 const dateTime = {
 	type: "string",
@@ -54,6 +54,16 @@ const bag = {
 		emptiedAt: { ...dateTime, description: "When it ran out, UTC" },
 	},
 	required: ["startedAt"],
+} as const;
+
+const crestName = { type: "string", pattern: "^[a-z-]+$" } as const;
+const crest = {
+	type: "object",
+	additionalProperties: false,
+	properties: {
+		drawing: { ...crestName, description: "Name of the embroidered drawing" },
+		cloth: { ...crestName, description: "Name of the bag's colour" },
+	},
 } as const;
 
 const bean = {
@@ -80,6 +90,11 @@ const bean = {
 			type: "array",
 			items: bag,
 			description: "Every bag bought of this bean, oldest first",
+		},
+		crest: {
+			...crest,
+			description:
+				"What the user chose for its bag; the client picks whatever is unset",
 		},
 	},
 	required: [
