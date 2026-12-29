@@ -746,7 +746,7 @@
         "properties": {
           "schemaVersion": {
             "type": "number",
-            "enum": [4]
+            "enum": [5]
           },
           "beans": {
             "type": "array",
@@ -899,6 +899,23 @@
               "required": ["startedAt"]
             },
             "description": "Every bag bought of this bean, oldest first"
+          },
+          "crest": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "drawing": {
+                "type": "string",
+                "pattern": "^[a-z-]+$",
+                "description": "Name of the embroidered drawing"
+              },
+              "cloth": {
+                "type": "string",
+                "pattern": "^[a-z-]+$",
+                "description": "Name of the bag's colour"
+              }
+            },
+            "description": "What the user chose for its bag; the client picks whatever is unset"
           }
         },
         "required": [

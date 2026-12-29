@@ -93,6 +93,9 @@ export function upgradeSnapshot(value: unknown): unknown {
 	if (value.schemaVersion === 1) return withRegions(upgradeV1(value));
 	if (value.schemaVersion === 2 || value.schemaVersion === 3)
 		return withRegions(value);
+	// v4 -> v5 only adds the optional bean `crest`.
+	if (value.schemaVersion === 4)
+		return { ...value, schemaVersion: SNAPSHOT_SCHEMA_VERSION };
 	return value;
 }
 
@@ -157,8 +160,9 @@ const validateSchema = new Ajv({
 	removeAdditional: true,
 }).compile<Snapshot>(snapshotJsonSchema);
 
-// Older clients don't know pours, regions or bags and would drop them on push.
-const OUTDATED_SCHEMA_VERSIONS: unknown[] = [1, 2, 3];
+// Older clients don't know pours, regions, bags or crests and would drop them
+// on push.
+const OUTDATED_SCHEMA_VERSIONS: unknown[] = [1, 2, 3, 4];
 
 const COLLECTIONS = ["beans", "machines", "brews", "recipes"] as const;
 

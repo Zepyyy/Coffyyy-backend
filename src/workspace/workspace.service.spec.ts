@@ -6,7 +6,7 @@ import { WorkspaceService } from "./workspace.service";
 
 describe("WorkspaceService", () => {
 	const snapshot = {
-		schemaVersion: 4 as const,
+		schemaVersion: 5 as const,
 		beans: [bean],
 		machines: [
 			{
@@ -91,7 +91,7 @@ describe("WorkspaceService", () => {
 		query.mockResolvedValue([{ snapshot: null, snapshotVersion: 0 }]);
 		expect(await service.getSnapshot(42)).toEqual({
 			snapshot: {
-				schemaVersion: 4,
+				schemaVersion: 5,
 				beans: [],
 				machines: [],
 				brews: [],
@@ -234,7 +234,7 @@ describe("WorkspaceService", () => {
 		query.mockResolvedValue([{ snapshot: v1Snapshot, snapshotVersion: 3 }]);
 		const result = await service.getSnapshot(7);
 		expect(result?.version).toBe(3);
-		expect(result?.snapshot.schemaVersion).toBe(4);
+		expect(result?.snapshot.schemaVersion).toBe(5);
 		expect(result?.snapshot.recipes).toEqual([]);
 		expect(result?.snapshot.machines[0]).toMatchObject({ method: "moka" });
 		expect(result?.snapshot.machines[0]).not.toHaveProperty("type");

@@ -27,3 +27,8 @@ Schema 4 (regions and bags): beans get `region`, split out of `origin`, which no
 holds countries only, and an optional `bags` list (start, roast date, end) so one
 bean can be bought again. The country list is mirrored in the frontend: both must
 split alike. v3 PUTs are rejected because a v3 client would drop both fields.
+
+Schema 5 (crests): beans get an optional `crest`, the drawing and cloth the user
+chose for its bag. The names belong to the frontend and are not listed here, so a
+new drawing needs no schema bump. The v4 -> v5 upgrade only bumps the version. v4
+PUTs are rejected because a v4 client would drop `crest`.
